@@ -4,11 +4,11 @@
 BINARY_PATH="$1"
 BINARY_NAME=$(basename "$BINARY_PATH")
 BINARY_DIR=$(dirname "$BINARY_PATH")
-DLL_PATH="$BINARY_DIR/hello_dll.dll"
+DLL_PATH="$BINARY_DIR/s4_mod.dll"
 
 TARGET_DIR="../.."
 
-echo "Copying $BINARY_NAME and hello_dll up 3 directories..."
+echo "Copying $BINARY_NAME and s4_mod.dll up 3 directories..."
 cp "$BINARY_PATH" "$TARGET_DIR/"
 cp "$DLL_PATH" "$TARGET_DIR/"
 

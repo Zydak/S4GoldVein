@@ -89,7 +89,7 @@ fn main()
     current_path.pop();
 
     println!("Current path: {:#?}", current_path);
-    let dll_path_buf = current_path.join("hello_dll.dll");
+    let dll_path_buf = current_path.join("s4_mod.dll");
     let dll_str = dll_path_buf.to_str().unwrap();
     let dll_cstr = CString::new(dll_str).unwrap();
 
@@ -128,7 +128,7 @@ fn main()
         println!("Process successfully started in suspended state, pid: {}", process_info.dwProcessId);
 
         let dll_path_bytes = dll_cstr.as_bytes_with_nul();
-        let dll_path_buffer = VirtualAllocEx(
+        let remote_dll_path_buffer = VirtualAllocEx(
             process_info.hProcess,
             null_mut(),
             dll_path_bytes.len(),
@@ -136,7 +136,7 @@ fn main()
             PAGE_READWRITE,
         );
 
-        if dll_path_buffer.is_null()
+        if remote_dll_path_buffer.is_null()
         {
             println!("Virtual alloc failed!");
             TerminateProcess(process_info.hProcess, 1);
@@ -146,7 +146,7 @@ fn main()
         let mut bytes_written = 0;
         success = WriteProcessMemory(
             process_info.hProcess,
-            dll_path_buffer,
+            remote_dll_path_buffer,
             dll_path_bytes.as_ptr() as *const c_void,
             dll_path_bytes.len(),
             &mut bytes_written
@@ -164,7 +164,7 @@ fn main()
         // system dll address mappings for all executables(I think?) so this will work anyway, settlers have no ASLR
         // so this should be safe. LoadLibraryA should have the same address in both target and launcher
         // but it's still a todo to find the address of LoadLibraryA inside the S4_Main.exe instead
-        // TODO: DEFINITELY fix this before the release
+        // TODO: DEFINITELY fix this before the release because I have no fucking clue how stable this is
         let k32_name = CString::new("kernel32.dll").unwrap();
         let k32 = GetModuleHandleA(k32_name.as_ptr());
         let load_lib_name = CString::new("LoadLibraryA").unwrap();
@@ -175,7 +175,7 @@ fn main()
             std::ptr::null_mut(),
             0,
             load_lib_addr,
-            dll_path_buffer,
+            remote_dll_path_buffer,
             0,
             std::ptr::null_mut(),
         );

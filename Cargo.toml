@@ -1,9 +1,11 @@
 [package]
-name = "hello-dll"
+name = "hello_dll"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ilhook = { version = "2", default-features = false, features = ["x86"] }
 
 [lib]
+name = "s4_mod"
 crate-type = ["cdylib"]
