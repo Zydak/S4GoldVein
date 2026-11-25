@@ -1,4 +1,4 @@
-use std::{ffi::{CString, c_void}, mem::zeroed, ptr::{null, null_mut}};
+use std::{ffi::{CString, c_void}, mem::zeroed, ptr::null_mut};
 
 type BOOL = i32;
 type DWORD = u32;
