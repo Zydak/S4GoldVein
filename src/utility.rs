@@ -31,7 +31,7 @@ unsafe extern "system"
     pub unsafe fn MessageBoxA(hWnd: *mut c_void, lpText: LPCSTR, lpCaption: LPCSTR, uType: u32) -> i32;
 }
 
-pub fn write_external_memory(address: u32, bytes: &[u8]) -> bool
+pub fn write_text_section(address: usize, bytes: &[u8]) -> bool
 {
     let address = address as *mut u8;
     unsafe
@@ -60,16 +60,40 @@ pub fn write_external_memory(address: u32, bytes: &[u8]) -> bool
 
 //
 // --------------------------------------------- GfxEngine.dll ---------------------------------------------
-pub const GFX_BASE_ADDRESS_IDA: u32 = 0x18C00000;
+pub const GFX_BASE_ADDRESS_IDA: usize = 0x18C00000;
+
+// GfxRenderBackend struct field offsets (+0x38 / +0x3C)
+pub const GFX_RENDER_BACKEND_LANDSCAPE_CACHE_SURFACE_OFFSET: u8 = 0x38;
+pub const GFX_RENDER_BACKEND_FINAL_RENDER_SURFACE_OFFSET: u8 = 0x3C;
 
 // RVAs
-pub const GFX_MODE_3_WIDTH_IMMEDIATE: u32 = 0x18C1069A - GFX_BASE_ADDRESS_IDA;
-pub const GFX_MODE_3_HEIGHT_IMMEDIATE: u32 = 0x18C1069F - GFX_BASE_ADDRESS_IDA;
+pub const GFX_MODE_3_WIDTH_IMMEDIATE: usize = 0x18C1069A - GFX_BASE_ADDRESS_IDA;
+pub const GFX_MODE_3_HEIGHT_IMMEDIATE: usize = 0x18C1069F - GFX_BASE_ADDRESS_IDA;
+pub const GFX_GUI_SURFACE_SLOT5_HEIGHT_CLASS2: usize = 0x18C33510 - GFX_BASE_ADDRESS_IDA;
+
+pub const GFX_RENDER_CAMERA_WINDOW_IS_LOST_SURFACE_IMMEDIATE: usize = 0x18C2C2E4 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_RENDER_CAMERA_WINDOW_BLIT_SURFACE_IMMEDIATE: usize = 0x18C2C5E7 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_RENDER_CAMERA_WINDOW_LOCK_SURFACE_IMMEDIATE: usize = 0x18C2C672 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_RENDER_CAMERA_WINDOW_UNLOCK_SURFACE_IMMEDIATE: usize = 0x18C2E795 - GFX_BASE_ADDRESS_IDA;
+
+pub const GFX_RENDER_CAMERA_WINDOW_BLIT_INSTRUCTION: usize = 0x18C05940 - GFX_BASE_ADDRESS_IDA;
 
 //
 // --------------------------------------------- S4_Main.exe ---------------------------------------------
-pub const S4_MAIN_ADDRESS_IDA: u32 = 0x00400000;
+pub const S4_MAIN_ADDRESS_IDA: usize = 0x00400000;
 
 // RVAs
-pub const S4_MAIN_MODE_3_WIDTH_TABLE_ENTRY: u32 = 0x00665B58 - S4_MAIN_ADDRESS_IDA;
-pub const S4_MAIN_MODE_3_HEIGHT_TABLE_ENTRY: u32 = 0x00665B5C - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_MODE_3_WIDTH_TABLE_ENTRY: usize = 0x00665B58 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_MODE_3_HEIGHT_TABLE_ENTRY: usize = 0x00665B5C - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_VIEWPORT_LEFT_EDGE_ARG: usize = 0x004CA9F9 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_CGFXMANAGER_GET_GUI_IMAGE_FN: usize = 0x00585E30 - S4_MAIN_ADDRESS_IDA;
+
+//
+// --------------------------------------------- GuiEngine2.dll ---------------------------------------------
+pub const GUI_BASE_ADDRESS_IDA: usize = 0x18800000;
+
+// RVAs
+pub const GUI_OPEN_DIALOG_FUNCTION: usize = 0x188039F0 - GUI_BASE_ADDRESS_IDA;
+pub const GUI_SET_BUFFER_PTR: usize = 0x18811B08 - GUI_BASE_ADDRESS_IDA;
+pub const GUI_REDRAW_DIALOG_SIZE_GUARD_INSTRUCTION: usize = 0x18803DB7 - GUI_BASE_ADDRESS_IDA;
+pub const GUI_SET_WIDTH_OF_LEFT_GUI_BORDER_ARG: usize = 0x1880776C - GUI_BASE_ADDRESS_IDA;
