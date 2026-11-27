@@ -1,10 +1,93 @@
 #![cfg_attr(debug_assertions, allow(dead_code, unused_variables, unused_imports))]
 
 mod utility;
-use std::{ptr::{null, null_mut}, sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed}};
+use std::{ffi::c_void, ptr::null_mut, sync::atomic::{AtomicPtr, Ordering}};
 
-use ilhook::{HookError, x86::{HookFlags, HookPoint, HookType, Hooker, Registers}};
+use ilhook::x86::{CallbackOption, HookFlags, HookPoint, HookType, Hooker, Registers};
 use utility::*;
+
+static CAM_WINDOW_HOOK: AtomicPtr<HookPoint> = AtomicPtr::new(null_mut());
+
+#[inline]
+unsafe fn get_raw_dd7_surface(surface_wrapper: *mut c_void) -> *mut c_void
+{
+    // Every Gfx_Surface wrapper has a virtual method at vtable + 0x44.
+    // Find that method and use it to retrieve the raw IDirectDrawSurface7* com pointer
+    type GetRawSurfaceFn = unsafe extern "thiscall" fn(*mut c_void) -> *mut c_void;
+
+    let vtbl = unsafe { *(surface_wrapper as *const *const usize) };
+    let method_addr = unsafe { *vtbl.byte_add(GFX_SURFACE_WRAPPER_GET_RAW_SURFACE_VTBL_OFFSET) };
+    let get_raw: GetRawSurfaceFn = unsafe { std::mem::transmute(method_addr) };
+
+    unsafe { get_raw(surface_wrapper) }
+}
+
+#[inline]
+unsafe fn d3d7_set_render_target(d3d_device: *mut c_void, raw_dd_surface: *mut c_void) -> i32
+{
+    type SetRenderTargetFn = unsafe extern "stdcall" fn(*mut c_void, *mut c_void, u32) -> i32;
+
+    // Set Render Target is at vtable + 0x20 inside IDirect3DDevice7 COM object
+    let vtbl = unsafe { *(d3d_device as *const *const usize) };
+    let method_addr = unsafe { *vtbl.byte_add(ID3DDEVICE7_SET_RENDER_TARGET_VTBL_OFFSET) };
+    let set_rt: SetRenderTargetFn = unsafe { std::mem::transmute(method_addr) };
+
+    unsafe { set_rt(d3d_device, raw_dd_surface, 0) }
+}
+
+unsafe extern "cdecl" fn hook_render_camera_window_landscape(regs: *mut Registers, original: usize, gfx_base: usize) -> usize
+{
+    type RenderCamWindowLandscapeFn = unsafe extern "cdecl" fn(i32, i32) -> u8;
+    let orig_fn: RenderCamWindowLandscapeFn = unsafe { std::mem::transmute(original) };
+    let regs_ref = unsafe { &*regs };
+    let tile_x = unsafe { regs_ref.get_arg(1) } as i32;
+    let tile_y = unsafe { regs_ref.get_arg(2) } as i32;
+
+    // Is hardware rendering enabled?
+    let config_flags = unsafe { *((gfx_base + GFX_ACTIVE_RENDER_CONFIG + 4) as *const u32) };
+    // Is backed even initialized? (should always be true if hardware rendering enabled, but still check just to be sure)
+    let backend = unsafe { *((gfx_base + GFX_RENDER_BACKEND_PTR) as *const *mut c_void) };
+
+    if !backend.is_null() && (config_flags & 1) != 0
+    {
+        let hw_init_done = unsafe { *(backend as *const u8).add(GFX_RENDER_BACKEND_HW_INIT_DONE_OFFSET) };
+        let d3d_device = unsafe { *(backend.byte_add(GFX_RENDER_BACKEND_D3D_LANDSCAPE_DEVICE_OFFSET) as *const *mut c_void) };
+
+        // Surfaces are not stored as IDirectDrawSurface7*, they're stored as settlers 4 own wrapper objects Gfx_Surface
+        let cache_surf_wrapper = unsafe { *(backend.byte_add(GFX_RENDER_BACKEND_LANDSCAPE_CACHE_SURFACE_OFFSET as usize) as *const *mut c_void) };
+        let final_surf_wrapper = unsafe { *(backend.byte_add(GFX_RENDER_BACKEND_FINAL_RENDER_SURFACE_OFFSET as usize) as *const *mut c_void) };
+
+        if hw_init_done != 0 && !d3d_device.is_null() && !cache_surf_wrapper.is_null() && !final_surf_wrapper.is_null()
+        {
+            // Get IDirectDrawSurface7* out of the wrappers
+            let landscape_raw = unsafe { get_raw_dd7_surface(cache_surf_wrapper) };
+            let final_raw = unsafe { get_raw_dd7_surface(final_surf_wrapper) };
+
+            if !landscape_raw.is_null() && !final_raw.is_null() && unsafe { d3d7_set_render_target(d3d_device, final_raw) } == 0
+            {
+                // calling d3d7_set_render_target reset the dimensions of the render target back to full viewport.
+                // So we've got to change them back to the small panel window dimensions
+                type SetHwViewportRectsFn = unsafe extern "thiscall" fn(*mut c_void, i32, i32, i32, i32);
+                let set_vp: SetHwViewportRectsFn = unsafe { std::mem::transmute(gfx_base + GFX_SET_HARDWARE_VIEWPORT_RECTANGLES_FN) };
+                let cam_x = unsafe { *((gfx_base + GFX_CAM_WINDOW_SCREEN_X) as *const i32) };
+                let cam_y = unsafe { *((gfx_base + GFX_CAM_WINDOW_SCREEN_Y) as *const i32) };
+                let cam_w = unsafe { *((gfx_base + GFX_CAM_WINDOW_WIDTH) as *const i32) };
+                let cam_h = unsafe { *((gfx_base + GFX_CAM_WINDOW_HEIGHT) as *const i32) };
+                unsafe { set_vp(backend, cam_x, cam_y, cam_w, cam_h) };
+
+                let res = unsafe { orig_fn(tile_x, tile_y) };
+                // Set the render target to the previous value to not fuck anything up
+                unsafe { d3d7_set_render_target(d3d_device, landscape_raw) };
+                // There's no need to reset the viewport here to the previous value since the main RenderFrame resets it right after this
+                // call anyway
+                return res as usize;
+            }
+        }
+    }
+
+    // If in software mode, skip all this stuff and call the original where surface swap is already handled from install_in_game_hd()
+    unsafe { orig_fn(tile_x, tile_y) as usize }
+}
 
 pub fn install_in_game_hd() -> bool 
 {
@@ -72,6 +155,35 @@ pub fn install_in_game_hd() -> bool
     // We xor edi because that's where the result of the blit is stored, 0 means success
     let skip_pip_cache_to_final_blit = [0x33u8, 0xFF, 0xEB, 0x46, 0x90];
     success &= write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_BLIT_INSTRUCTION, &skip_pip_cache_to_final_blit);
+
+    // In Hardware Landscape mode (LandscapeHardware = 1), the 4 SW byte patches above don't redirect D3D7 drawing.
+    // Hook Gfx_RenderCameraWindowLandscape to switch pD3DLandscapeDevice's render target to +0x3C during PiP rendering.
+    let cam_hook_result = unsafe
+    {
+        Hooker::new(
+            gfx_base + GFX_RENDER_CAMERA_WINDOW_LANDSCAPE_FN,
+            HookType::Retn(0, hook_render_camera_window_landscape),
+            CallbackOption::None,
+            gfx_base,
+            HookFlags::empty(),
+        )
+        .hook()
+    };
+    match cam_hook_result
+    {
+        Ok(hook) =>
+        {
+            let old = CAM_WINDOW_HOOK.swap(Box::into_raw(Box::new(hook)), Ordering::SeqCst);
+            if !old.is_null()
+            {
+                unsafe { drop(Box::from_raw(old)); }
+            }
+        }
+        Err(_) =>
+        {
+            success = false;
+        }
+    }
 
     return success;
 }

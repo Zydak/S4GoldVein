@@ -62,14 +62,24 @@ pub fn write_text_section(address: usize, bytes: &[u8]) -> bool
 // --------------------------------------------- GfxEngine.dll ---------------------------------------------
 pub const GFX_BASE_ADDRESS_IDA: usize = 0x18C00000;
 
-// GfxRenderBackend struct field offsets (+0x38 / +0x3C)
+// RVAs
+// GfxRenderBackend struct field offsets
+pub const GFX_RENDER_BACKEND_PTR: usize = 0x18C664F4 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_RENDER_BACKEND_D3D_LANDSCAPE_DEVICE_OFFSET: usize = 0x14;
 pub const GFX_RENDER_BACKEND_LANDSCAPE_CACHE_SURFACE_OFFSET: u8 = 0x38;
 pub const GFX_RENDER_BACKEND_FINAL_RENDER_SURFACE_OFFSET: u8 = 0x3C;
+pub const GFX_RENDER_BACKEND_HW_INIT_DONE_OFFSET: usize = 0x6F5;
 
-// RVAs
 pub const GFX_MODE_3_WIDTH_IMMEDIATE: usize = 0x18C1069A - GFX_BASE_ADDRESS_IDA;
 pub const GFX_MODE_3_HEIGHT_IMMEDIATE: usize = 0x18C1069F - GFX_BASE_ADDRESS_IDA;
 pub const GFX_GUI_SURFACE_SLOT5_HEIGHT_CLASS2: usize = 0x18C33510 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_ACTIVE_RENDER_CONFIG: usize = 0x18C38FC8 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CAM_WINDOW_SCREEN_X: usize = 0x18C39040 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CAM_WINDOW_SCREEN_Y: usize = 0x18C39044 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CAM_WINDOW_WIDTH: usize = 0x18C39048 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CAM_WINDOW_HEIGHT: usize = 0x18C3904C - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SET_HARDWARE_VIEWPORT_RECTANGLES_FN: usize = 0x18C0E910 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_RENDER_CAMERA_WINDOW_LANDSCAPE_FN: usize = 0x18C2C240 - GFX_BASE_ADDRESS_IDA;
 
 pub const GFX_RENDER_CAMERA_WINDOW_IS_LOST_SURFACE_IMMEDIATE: usize = 0x18C2C2E4 - GFX_BASE_ADDRESS_IDA;
 pub const GFX_RENDER_CAMERA_WINDOW_BLIT_SURFACE_IMMEDIATE: usize = 0x18C2C5E7 - GFX_BASE_ADDRESS_IDA;
@@ -77,6 +87,10 @@ pub const GFX_RENDER_CAMERA_WINDOW_LOCK_SURFACE_IMMEDIATE: usize = 0x18C2C672 - 
 pub const GFX_RENDER_CAMERA_WINDOW_UNLOCK_SURFACE_IMMEDIATE: usize = 0x18C2E795 - GFX_BASE_ADDRESS_IDA;
 
 pub const GFX_RENDER_CAMERA_WINDOW_BLIT_INSTRUCTION: usize = 0x18C05940 - GFX_BASE_ADDRESS_IDA;
+
+// COM / wrapper vtable offsets
+pub const GFX_SURFACE_WRAPPER_GET_RAW_SURFACE_VTBL_OFFSET: usize = 0x44;
+pub const ID3DDEVICE7_SET_RENDER_TARGET_VTBL_OFFSET: usize = 0x20;
 
 //
 // --------------------------------------------- S4_Main.exe ---------------------------------------------
