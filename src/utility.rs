@@ -1,6 +1,7 @@
 #![cfg_attr(debug_assertions, allow(dead_code, unused_variables, unused_imports))]
 
-use std::ffi::c_void;
+use std::{ffi::c_void, ptr::null_mut, sync::{Mutex, atomic::{AtomicPtr, AtomicUsize, Ordering}}};
+use ilhook::x86::{CallbackOption, HookFlags, HookPoint, HookType, Hooker, JmpToRetRoutine, Registers, RetnRoutine};
 
 pub type BOOL = i32;
 pub type DWORD = u32;
@@ -50,6 +51,208 @@ pub fn write_text_section(address: usize, bytes: &[u8]) -> bool
     }
 }
 
+// Walks a loaded Portable Executable module's section headers in memory and returns its `.text` code section slice.
+// Used by the Software shadow detour scanner to find every inlined run-length encoded shadow loop in GfxEngine.dll.
+pub fn find_text_section(module_base: usize) -> Option<&'static [u8]>
+{
+    if module_base == 0
+    {
+        return None;
+    }
+
+    unsafe
+    {
+        // Check the "MZ" header signature; if it is missing, this is not a valid module header.
+        let mz_signature = *(module_base as *const u16);
+        if mz_signature != 0x5A4D
+        {
+            return None;
+        }
+
+        // Read the offset to the Portable Executable headers from offset 0x3C.
+        let portable_executable_header_offset = *((module_base + 0x3C) as *const i32) as usize;
+
+        // Check the PE header signature that should equal "PE\0\0".
+        let portable_executable_headers = module_base + portable_executable_header_offset;
+        if *(portable_executable_headers as *const u32) != 0x00004550
+        {
+            return None;
+        }
+
+        let number_of_sections = *((portable_executable_headers + 6) as *const u16) as usize;
+        let optional_header_size = *((portable_executable_headers + 20) as *const u16) as usize;
+        let first_section_header = portable_executable_headers + 24 + optional_header_size;
+
+        // Each IMAGE_SECTION_HEADER is 40 bytes: 8-byte name, VirtualSize at +8, VirtualAddress at +12.
+        for section_index in 0..number_of_sections
+        {
+            let section_header = first_section_header + section_index * 40;
+            let name = std::slice::from_raw_parts(section_header as *const u8, 8);
+            if name == b".text\0\0\0"
+            {
+                let virtual_size = *((section_header + 8) as *const u32) as usize;
+                let virtual_address = *((section_header + 12) as *const u32) as usize;
+                return Some(std::slice::from_raw_parts((module_base + virtual_address) as *const u8, virtual_size));
+            }
+        }
+    }
+
+    return None;
+}
+
+pub fn install_jump_to_return_hook(hook_address: usize, resume_address: usize, callback: JmpToRetRoutine, hooks: &mut Vec<usize>) -> bool
+{
+    let hook_result = unsafe
+    {
+        Hooker::new(
+            hook_address,
+            HookType::JmpToRet(callback),
+            CallbackOption::None,
+            resume_address,
+            HookFlags::empty(),
+        )
+        .hook()
+    };
+
+    match hook_result
+    {
+        Ok(hook) =>
+        {
+            // Keep HookPoint leaked intentionally on the heap; dropping HookPoint removes the detour
+            hooks.push(Box::into_raw(Box::new(hook)) as usize);
+            return true;
+        }
+        Err(_) =>
+        {
+            return false;
+        }
+    }
+}
+
+#[inline]
+pub fn virtual_table_method(object: *mut c_void, virtual_table_offset: usize) -> usize
+{
+    let virtual_table = unsafe { *(object as *const *const usize) };
+    return unsafe { *virtual_table.byte_add(virtual_table_offset) };
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GuiRectangle
+{
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+// Thin wrappers around Settlers 4's internal Gfx_Surface virtual table methods (see Gfx_SurfaceA virtual table in GfxEngine.dll)
+#[inline]
+pub fn gfx_surface_lock(surface_wrapper: *mut c_void, pitch_out: &mut u32, pixels_out: &mut *mut u16) -> i32
+{
+    type LockFunction = unsafe extern "thiscall" fn(*mut c_void, *mut u32, *mut *mut u16, i32) -> i32;
+    let method_address = virtual_table_method(surface_wrapper, GFX_SURFACE_WRAPPER_LOCK_VIRTUAL_TABLE_OFFSET);
+    let lock_function: LockFunction = unsafe { std::mem::transmute(method_address) };
+
+    return unsafe { lock_function(surface_wrapper, pitch_out as *mut u32, pixels_out as *mut *mut u16, 1) };
+}
+
+#[inline]
+pub fn gfx_surface_unlock(surface_wrapper: *mut c_void)
+{
+    type UnlockFunction = unsafe extern "thiscall" fn(*mut c_void);
+    let method_address = virtual_table_method(surface_wrapper, GFX_SURFACE_WRAPPER_UNLOCK_VIRTUAL_TABLE_OFFSET);
+    let unlock_function: UnlockFunction = unsafe { std::mem::transmute(method_address) };
+
+    unsafe { unlock_function(surface_wrapper) };
+}
+
+#[inline]
+pub fn gfx_surface_set_color_key(surface_wrapper: *mut c_void, color_key_pointer: *const c_void) -> i32
+{
+    type SetColorKeyFunction = unsafe extern "thiscall" fn(*mut c_void, i32, *const c_void) -> i32;
+    let method_address = virtual_table_method(surface_wrapper, GFX_SURFACE_WRAPPER_SET_COLOR_KEY_VIRTUAL_TABLE_OFFSET);
+    let set_color_key_function: SetColorKeyFunction = unsafe { std::mem::transmute(method_address) };
+
+    // 8 == DDCKEY_SRCBLT
+    return unsafe { set_color_key_function(surface_wrapper, 8, color_key_pointer) };
+}
+
+#[inline]
+pub fn gfx_surface_blit(
+    destination_surface: *mut c_void,
+    destination_rectangle: *const GuiRectangle,
+    source_surface: *mut c_void,
+    source_rectangle: *const GuiRectangle,
+    flags: u32,
+) -> i32
+{
+    type BlitFunction = unsafe extern "thiscall" fn(*mut c_void, *const GuiRectangle, *mut c_void, *const GuiRectangle, u32, *mut c_void) -> i32;
+    let method_address = virtual_table_method(destination_surface, GFX_SURFACE_WRAPPER_BLIT_VIRTUAL_TABLE_OFFSET);
+    let blit_function: BlitFunction = unsafe { std::mem::transmute(method_address) };
+
+    return unsafe { blit_function(destination_surface, destination_rectangle, source_surface, source_rectangle, flags, null_mut()) };
+}
+
+#[inline]
+pub fn get_raw_directdraw7_surface(surface_wrapper: *mut c_void) -> *mut c_void
+{
+    // Every Gfx_Surface wrapper has a virtual method at virtual table + 0x44.
+    // Find that method and use it to retrieve the raw IDirectDrawSurface7* Component Object Model pointer.
+    type GetRawSurfaceFunction = unsafe extern "thiscall" fn(*mut c_void) -> *mut c_void;
+
+    let virtual_table = unsafe { *(surface_wrapper as *const *const usize) };
+    let method_address = unsafe { *virtual_table.byte_add(GFX_SURFACE_WRAPPER_GET_RAW_SURFACE_VIRTUAL_TABLE_OFFSET) };
+    let get_raw_surface: GetRawSurfaceFunction = unsafe { std::mem::transmute(method_address) };
+
+    unsafe { get_raw_surface(surface_wrapper) }
+}
+
+#[inline]
+pub fn direct3d7_set_render_target(direct3d_device: *mut c_void, raw_directdraw_surface: *mut c_void) -> i32
+{
+    type SetRenderTargetFunction = unsafe extern "stdcall" fn(*mut c_void, *mut c_void, u32) -> i32;
+
+    // SetRenderTarget is at virtual table + 0x20 inside the IDirect3DDevice7 Component Object Model interface
+    let virtual_table = unsafe { *(direct3d_device as *const *const usize) };
+    let method_address = unsafe { *virtual_table.byte_add(DIRECT3D_DEVICE7_SET_RENDER_TARGET_VIRTUAL_TABLE_OFFSET) };
+    let set_render_target: SetRenderTargetFunction = unsafe { std::mem::transmute(method_address) };
+
+    unsafe { set_render_target(direct3d_device, raw_directdraw_surface, 0) }
+}
+
+pub fn install_return_hook(address: usize, callback: RetnRoutine, user_data: usize, storage: &AtomicPtr<HookPoint>) -> bool
+{
+    let hook_result = unsafe
+    {
+        Hooker::new(
+            address,
+            HookType::Retn(0, callback),
+            CallbackOption::None,
+            user_data,
+            HookFlags::empty(),
+        )
+        .hook()
+    };
+
+    match hook_result
+    {
+        Ok(hook) =>
+        {
+            let old = storage.swap(Box::into_raw(Box::new(hook)), Ordering::SeqCst);
+            if !old.is_null()
+            {
+                unsafe { drop(Box::from_raw(old)) };
+            }
+            return true;
+        }
+        Err(_) =>
+        {
+            return false;
+        }
+    }
+}
+
 // ------------------------------------------------------
 //
 // ADDRESS CONSTANTS
@@ -62,24 +265,28 @@ pub fn write_text_section(address: usize, bytes: &[u8]) -> bool
 // --------------------------------------------- GfxEngine.dll ---------------------------------------------
 pub const GFX_BASE_ADDRESS_IDA: usize = 0x18C00000;
 
-// RVAs
+// Relative Virtual Addresses
 // GfxRenderBackend struct field offsets
-pub const GFX_RENDER_BACKEND_PTR: usize = 0x18C664F4 - GFX_BASE_ADDRESS_IDA;
-pub const GFX_RENDER_BACKEND_D3D_LANDSCAPE_DEVICE_OFFSET: usize = 0x14;
+pub const GFX_RENDER_BACKEND_POINTER: usize = 0x18C664F4 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_RENDER_BACKEND_DIRECT3D_LANDSCAPE_DEVICE_OFFSET: usize = 0x14;
 pub const GFX_RENDER_BACKEND_LANDSCAPE_CACHE_SURFACE_OFFSET: u8 = 0x38;
 pub const GFX_RENDER_BACKEND_FINAL_RENDER_SURFACE_OFFSET: u8 = 0x3C;
-pub const GFX_RENDER_BACKEND_HW_INIT_DONE_OFFSET: usize = 0x6F5;
+pub const GFX_RENDER_BACKEND_GUI_SURFACES_OFFSET: usize = 0x110;
+pub const GFX_RENDER_BACKEND_HARDWARE_INITIALIZATION_DONE_OFFSET: usize = 0x6F5;
+pub const GFX_RENDER_BACKEND_GUI_ERROR_LATCH_OFFSET: usize = 0x718;
+pub const GFX_RENDER_BACKEND_GUI_COMPOSITED_LATCH_OFFSET: usize = 0x71B;
 
 pub const GFX_MODE_3_WIDTH_IMMEDIATE: usize = 0x18C1069A - GFX_BASE_ADDRESS_IDA;
 pub const GFX_MODE_3_HEIGHT_IMMEDIATE: usize = 0x18C1069F - GFX_BASE_ADDRESS_IDA;
 pub const GFX_GUI_SURFACE_SLOT5_HEIGHT_CLASS2: usize = 0x18C33510 - GFX_BASE_ADDRESS_IDA;
-pub const GFX_ACTIVE_RENDER_CONFIG: usize = 0x18C38FC8 - GFX_BASE_ADDRESS_IDA;
-pub const GFX_CAM_WINDOW_SCREEN_X: usize = 0x18C39040 - GFX_BASE_ADDRESS_IDA;
-pub const GFX_CAM_WINDOW_SCREEN_Y: usize = 0x18C39044 - GFX_BASE_ADDRESS_IDA;
-pub const GFX_CAM_WINDOW_WIDTH: usize = 0x18C39048 - GFX_BASE_ADDRESS_IDA;
-pub const GFX_CAM_WINDOW_HEIGHT: usize = 0x18C3904C - GFX_BASE_ADDRESS_IDA;
-pub const GFX_SET_HARDWARE_VIEWPORT_RECTANGLES_FN: usize = 0x18C0E910 - GFX_BASE_ADDRESS_IDA;
-pub const GFX_RENDER_CAMERA_WINDOW_LANDSCAPE_FN: usize = 0x18C2C240 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_ACTIVE_RENDER_CONFIGURATION: usize = 0x18C38FC8 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CAMERA_WINDOW_SCREEN_X: usize = 0x18C39040 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CAMERA_WINDOW_SCREEN_Y: usize = 0x18C39044 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CAMERA_WINDOW_WIDTH: usize = 0x18C39048 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CAMERA_WINDOW_HEIGHT: usize = 0x18C3904C - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SET_HARDWARE_VIEWPORT_RECTANGLES_FUNCTION: usize = 0x18C0E910 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_COMPOSITE_VISIBLE_GUI_SURFACES_FUNCTION: usize = 0x18C08560 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_RENDER_CAMERA_WINDOW_LANDSCAPE_FUNCTION: usize = 0x18C2C240 - GFX_BASE_ADDRESS_IDA;
 
 pub const GFX_RENDER_CAMERA_WINDOW_IS_LOST_SURFACE_IMMEDIATE: usize = 0x18C2C2E4 - GFX_BASE_ADDRESS_IDA;
 pub const GFX_RENDER_CAMERA_WINDOW_BLIT_SURFACE_IMMEDIATE: usize = 0x18C2C5E7 - GFX_BASE_ADDRESS_IDA;
@@ -88,26 +295,49 @@ pub const GFX_RENDER_CAMERA_WINDOW_UNLOCK_SURFACE_IMMEDIATE: usize = 0x18C2E795 
 
 pub const GFX_RENDER_CAMERA_WINDOW_BLIT_INSTRUCTION: usize = 0x18C05940 - GFX_BASE_ADDRESS_IDA;
 
-// COM / wrapper vtable offsets
-pub const GFX_SURFACE_WRAPPER_GET_RAW_SURFACE_VTBL_OFFSET: usize = 0x44;
-pub const ID3DDEVICE7_SET_RENDER_TARGET_VTBL_OFFSET: usize = 0x20;
+// Software run-length encoded shadow renderer state
+pub const GFX_PIXEL_FORMAT_MODE: usize = 0x18C39024 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SHADOW_ROW_Y: usize = 0x18CB7E14 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SHADOW_ZOOM_STEP: usize = 0x18CB7E24 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SHADOW_CLIP_LEFT: usize = 0x18CB7E44 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SHADOW_CLIP_RIGHT: usize = 0x18CB7E48 - GFX_BASE_ADDRESS_IDA;
+
+// GUI surface compositing state
+pub const GFX_GUI_SURFACE_SLOT_COUNT: usize = 14;
+pub const GFX_OUTPUT_WIDTH: usize = 0x18C38FD8 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_OUTPUT_HEIGHT: usize = 0x18C38FDC - GFX_BASE_ADDRESS_IDA;
+pub const GFX_GUI_SOURCE_COLOR_KEY_BLUE: usize = 0x18C38FC0 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_GUI_SURFACE_DESCRIPTIONS: usize = 0x18C40A68 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_GUI_CLIPPED_DESTINATION_RECTANGLES: usize = 0x18C40B88 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_GUI_SURFACE_VISIBLE_FLAGS: usize = 0x18C40D50 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_GUI_CLIPPED_SOURCE_RECTANGLES: usize = 0x18C40D60 - GFX_BASE_ADDRESS_IDA;
+
+// Component Object Model / surface wrapper virtual table offsets
+pub const GFX_SURFACE_WRAPPER_BLIT_VIRTUAL_TABLE_OFFSET: usize = 0x14;
+pub const GFX_SURFACE_WRAPPER_LOCK_VIRTUAL_TABLE_OFFSET: usize = 0x1C;
+pub const GFX_SURFACE_WRAPPER_UNLOCK_VIRTUAL_TABLE_OFFSET: usize = 0x20;
+pub const GFX_SURFACE_WRAPPER_SET_COLOR_KEY_VIRTUAL_TABLE_OFFSET: usize = 0x30;
+pub const GFX_SURFACE_WRAPPER_GET_RAW_SURFACE_VIRTUAL_TABLE_OFFSET: usize = 0x44;
+pub const DIRECT3D_DEVICE7_SET_RENDER_TARGET_VIRTUAL_TABLE_OFFSET: usize = 0x20;
 
 //
 // --------------------------------------------- S4_Main.exe ---------------------------------------------
 pub const S4_MAIN_ADDRESS_IDA: usize = 0x00400000;
 
-// RVAs
+// Relative Virtual Addresses
 pub const S4_MAIN_MODE_3_WIDTH_TABLE_ENTRY: usize = 0x00665B58 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_MODE_3_HEIGHT_TABLE_ENTRY: usize = 0x00665B5C - S4_MAIN_ADDRESS_IDA;
-pub const S4_MAIN_VIEWPORT_LEFT_EDGE_ARG: usize = 0x004CA9F9 - S4_MAIN_ADDRESS_IDA;
-pub const S4_MAIN_CGFXMANAGER_GET_GUI_IMAGE_FN: usize = 0x00585E30 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_VIEWPORT_LEFT_EDGE_ARGUMENT: usize = 0x004CA9F9 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_CGFXMANAGER_GET_GUI_IMAGE_FUNCTION: usize = 0x00585E30 - S4_MAIN_ADDRESS_IDA;
 
 //
 // --------------------------------------------- GuiEngine2.dll ---------------------------------------------
 pub const GUI_BASE_ADDRESS_IDA: usize = 0x18800000;
 
-// RVAs
+// Relative Virtual Addresses
+pub const GUI_FILL_STIPPLE_RECTANGLE_16_FUNCTION: usize = 0x188023D0 - GUI_BASE_ADDRESS_IDA;
+pub const GUI_FILL_CHECKER_RECTANGLE_16_FUNCTION: usize = 0x18802510 - GUI_BASE_ADDRESS_IDA;
 pub const GUI_OPEN_DIALOG_FUNCTION: usize = 0x188039F0 - GUI_BASE_ADDRESS_IDA;
-pub const GUI_SET_BUFFER_PTR: usize = 0x18811B08 - GUI_BASE_ADDRESS_IDA;
+pub const GUI_SET_BUFFER_POINTER: usize = 0x18811B08 - GUI_BASE_ADDRESS_IDA;
 pub const GUI_REDRAW_DIALOG_SIZE_GUARD_INSTRUCTION: usize = 0x18803DB7 - GUI_BASE_ADDRESS_IDA;
-pub const GUI_SET_WIDTH_OF_LEFT_GUI_BORDER_ARG: usize = 0x1880776C - GUI_BASE_ADDRESS_IDA;
+pub const GUI_SET_WIDTH_OF_LEFT_GUI_BORDER_ARGUMENT: usize = 0x1880776C - GUI_BASE_ADDRESS_IDA;
