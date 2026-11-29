@@ -146,6 +146,7 @@ pub struct GuiRectangle
     pub bottom: i32,
 }
 
+pub const DDERR_SURFACELOST: i32 = -2005532222;
 // Thin wrappers around Settlers 4's internal Gfx_Surface virtual table methods (see Gfx_SurfaceA virtual table in GfxEngine.dll)
 #[inline]
 pub fn gfx_surface_lock(surface_wrapper: *mut c_void, pitch_out: &mut u32, pixels_out: &mut *mut u16) -> i32
@@ -165,6 +166,16 @@ pub fn gfx_surface_unlock(surface_wrapper: *mut c_void)
     let unlock_function: UnlockFunction = unsafe { std::mem::transmute(method_address) };
 
     unsafe { unlock_function(surface_wrapper) };
+}
+
+#[inline]
+pub fn gfx_surface_restore(surface_wrapper: *mut c_void) -> i32
+{
+    type RestoreFunction = unsafe extern "thiscall" fn(*mut c_void) -> i32;
+    let method_address = virtual_table_method(surface_wrapper, GFX_SURFACE_WRAPPER_RESTORE_VIRTUAL_TABLE_OFFSET);
+    let unlock_function: RestoreFunction = unsafe { std::mem::transmute(method_address) };
+
+    return unsafe { unlock_function(surface_wrapper) };
 }
 
 #[inline]
@@ -223,11 +234,22 @@ pub fn direct3d7_set_render_target(direct3d_device: *mut c_void, raw_directdraw_
 
 pub fn install_return_hook(address: usize, callback: RetnRoutine, user_data: usize, storage: &AtomicPtr<HookPoint>) -> bool
 {
+    return install_return_hook_with_stack_cleanup(address, 0, callback, user_data, storage);
+}
+
+pub fn install_return_hook_with_stack_cleanup(
+    address: usize,
+    stack_cleanup_bytes: usize,
+    callback: RetnRoutine,
+    user_data: usize,
+    storage: &AtomicPtr<HookPoint>,
+) -> bool
+{
     let hook_result = unsafe
     {
         Hooker::new(
             address,
-            HookType::Retn(0, callback),
+            HookType::Retn(stack_cleanup_bytes, callback),
             CallbackOption::None,
             user_data,
             HookFlags::empty(),
@@ -287,6 +309,22 @@ pub const GFX_CAMERA_WINDOW_HEIGHT: usize = 0x18C3904C - GFX_BASE_ADDRESS_IDA;
 pub const GFX_SET_HARDWARE_VIEWPORT_RECTANGLES_FUNCTION: usize = 0x18C0E910 - GFX_BASE_ADDRESS_IDA;
 pub const GFX_COMPOSITE_VISIBLE_GUI_SURFACES_FUNCTION: usize = 0x18C08560 - GFX_BASE_ADDRESS_IDA;
 pub const GFX_RENDER_CAMERA_WINDOW_LANDSCAPE_FUNCTION: usize = 0x18C2C240 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_NORMALIZE_AND_LOG_RENDER_CONFIGURATION_FUNCTION: usize = 0x18C10520 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SHOW_FRAME_FUNCTION: usize = 0x18C0F850 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_IS_RESOLUTION_POSSIBLE_FUNCTION: usize = 0x18C0FC90 - GFX_BASE_ADDRESS_IDA;
+
+// Direct3D 11 display wrapper patches inside GfxEngine.dll (keeps surfaces offscreen in 16-bit without changing desktop mode)
+pub const GFX_PROBE_HARDWARE_CAPABILITIES_FULLSCREEN_LOAD: usize = 0x18C01212 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_PROBE_SOFTWARE_CAPABILITIES_FULLSCREEN_LOAD: usize = 0x18C019BF - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SURFACE_A_CREATE_MEMORY_POOL_IMMEDIATE: usize = 0x18C04587 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_INITIALIZE_SOFTWARE_COOPERATIVE_LEVEL_IMMEDIATE: usize = 0x18C0D579 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_INITIALIZE_SOFTWARE_SKIP_SET_DISPLAY_MODE_JUMP: usize = 0x18C0D5B8 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_INITIALIZE_SOFTWARE_SKIP_CLEAR_PRIMARY_JUMP: usize = 0x18C0D6DE - GFX_BASE_ADDRESS_IDA;
+pub const GFX_INITIALIZE_SOFTWARE_SKIP_16BIT_CHECK_JUMP: usize = 0x18C0D718 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_DESTROY_BACKEND_SKIP_RESTORE_DISPLAY_MODE_JUMP: usize = 0x18C0F424 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_CONFIGURED_WINDOW_HANDLE: usize = 0x18C38FD4 - GFX_BASE_ADDRESS_IDA;
+pub const GFX_SUPPRESS_SHOW_FRAME_FLAG: usize = 0x18C40A5C - GFX_BASE_ADDRESS_IDA;
+pub const GFX_IMPORT_SCREEN_TO_CLIENT_POINTER: usize = 0x18C3108C - GFX_BASE_ADDRESS_IDA;
 
 pub const GFX_RENDER_CAMERA_WINDOW_IS_LOST_SURFACE_IMMEDIATE: usize = 0x18C2C2E4 - GFX_BASE_ADDRESS_IDA;
 pub const GFX_RENDER_CAMERA_WINDOW_BLIT_SURFACE_IMMEDIATE: usize = 0x18C2C5E7 - GFX_BASE_ADDRESS_IDA;
@@ -313,6 +351,7 @@ pub const GFX_GUI_SURFACE_VISIBLE_FLAGS: usize = 0x18C40D50 - GFX_BASE_ADDRESS_I
 pub const GFX_GUI_CLIPPED_SOURCE_RECTANGLES: usize = 0x18C40D60 - GFX_BASE_ADDRESS_IDA;
 
 // Component Object Model / surface wrapper virtual table offsets
+pub const GFX_SURFACE_WRAPPER_RESTORE_VIRTUAL_TABLE_OFFSET: usize = 0x04;
 pub const GFX_SURFACE_WRAPPER_BLIT_VIRTUAL_TABLE_OFFSET: usize = 0x14;
 pub const GFX_SURFACE_WRAPPER_LOCK_VIRTUAL_TABLE_OFFSET: usize = 0x1C;
 pub const GFX_SURFACE_WRAPPER_UNLOCK_VIRTUAL_TABLE_OFFSET: usize = 0x20;
@@ -327,8 +366,17 @@ pub const S4_MAIN_ADDRESS_IDA: usize = 0x00400000;
 // Relative Virtual Addresses
 pub const S4_MAIN_MODE_3_WIDTH_TABLE_ENTRY: usize = 0x00665B58 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_MODE_3_HEIGHT_TABLE_ENTRY: usize = 0x00665B5C - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_RESOLUTION_TABLE: usize = 0x00665B40 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_RENDER_CONFIG_HEADER: usize = 0x007B9398 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_RENDER_CONFIG_RESOLUTION_MODE: usize = 0x007B93A0 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_VIEWPORT_LEFT_EDGE_ARGUMENT: usize = 0x004CA9F9 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_CGFXMANAGER_GET_GUI_IMAGE_FUNCTION: usize = 0x00585E30 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_APPLY_RENDER_WINDOW_STYLE_AND_SIZE_FUNCTION: usize = 0x004ED2B0 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_EVENT22_SKIP_MINIMIZE_JUMP: usize = 0x004EA706 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_WINDOW_HANDLE: usize = 0x00A326AC - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_IMPORT_SCREEN_TO_CLIENT_POINTER: usize = 0x005C1890 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_IMPORT_GET_WINDOW_RECT_POINTER: usize = 0x005C18A0 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_IMPORT_CLIENT_TO_SCREEN_POINTER: usize = 0x005C18A4 - S4_MAIN_ADDRESS_IDA;
 
 //
 // --------------------------------------------- GuiEngine2.dll ---------------------------------------------
