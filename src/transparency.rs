@@ -150,15 +150,6 @@ fn install_software_shadow_hooks(graphics_base: usize) -> bool
 {
     GFX_BASE_ADDRESS.store(graphics_base, Ordering::Relaxed);
 
-    if SHADOW_LOOKUP_TABLE_565_POINTER.load(Ordering::Relaxed).is_null()
-    {
-        SHADOW_LOOKUP_TABLE_565_POINTER.store(build_shadow_lookup_table(true), Ordering::Release);
-    }
-    if SHADOW_LOOKUP_TABLE_555_POINTER.load(Ordering::Relaxed).is_null()
-    {
-        SHADOW_LOOKUP_TABLE_555_POINTER.store(build_shadow_lookup_table(false), Ordering::Release);
-    }
-
     let Some(text) = find_text_section(graphics_base)
     else
     {
@@ -446,40 +437,56 @@ unsafe extern "cdecl" fn hook_composite_visible_gui_surfaces(_registers: *mut Re
     return 1;
 }
 
-pub fn install_transparency_no_dither() -> bool
+pub fn install_transparency_no_dither(launcher_settings: &LauncherSettings) -> bool
 {
     let gfx_base = unsafe { GetModuleHandleA(b"GfxEngine.dll\0".as_ptr()) } as usize;
     let gui_base = unsafe { GetModuleHandleA(b"GuiEngine2.dll\0".as_ptr()) } as usize;
 
-    // Replace checkerboard shadow dithering with real 16bit alpha blending across all software shadows
-    let mut success = install_software_shadow_hooks(gfx_base);
+    if SHADOW_LOOKUP_TABLE_565_POINTER.load(Ordering::Relaxed).is_null()
+    {
+        SHADOW_LOOKUP_TABLE_565_POINTER.store(build_shadow_lookup_table(true), Ordering::Release);
+    }
+    if SHADOW_LOOKUP_TABLE_555_POINTER.load(Ordering::Relaxed).is_null()
+    {
+        SHADOW_LOOKUP_TABLE_555_POINTER.store(build_shadow_lookup_table(false), Ordering::Release);
+    }
 
-    // Also replace the GUI dithering with transparency. It's a bit more tricky than shadows, because the game has no
-    // compositing pass for gui transparency. What it did is marked pixels with a special value (0x001F) and skipped them during
-    // copying the GUI to the final image. So what I did is mark the pixels with another special value (0x001E), during the final
-    // copy pass, I just darken them using the shadow lookup
+    let mut success = true;
+    if launcher_settings.transparent_shadows
+    {
+        // Replace checkerboard shadow dithering with real 16bit alpha blending across all software shadows
+        success &= install_software_shadow_hooks(gfx_base);
+    }
 
-    // So first install hooks to write 0x001E instead of 0x001F checkerboard to transparent GUI elements
-    success &= install_return_hook(
-        gui_base + GUI_FILL_STIPPLE_RECTANGLE_16_FUNCTION,
-        hook_fill_stipple_rectangle_16,
-        gui_base,
-        &GUI_STIPPLE_HOOK,
-    );
-    success &= install_return_hook(
-        gui_base + GUI_FILL_CHECKER_RECTANGLE_16_FUNCTION,
-        hook_fill_checker_rectangle_16,
-        gui_base,
-        &GUI_CHECKER_HOOK,
-    );
-
-    // And then hook the final copy pass to composite these pixels onto the final image
-    success &= install_return_hook(
-        gfx_base + GFX_COMPOSITE_VISIBLE_GUI_SURFACES_FUNCTION,
-        hook_composite_visible_gui_surfaces,
-        gfx_base,
-        &GUI_COMPOSITE_HOOK,
-    );
+    if launcher_settings.transparent_ui
+    {
+        // Also replace the GUI dithering with transparency. It's a bit more tricky than shadows, because the game has no
+        // compositing pass for gui transparency. What it did is marked pixels with a special value (0x001F) and skipped them during
+        // copying the GUI to the final image. So what I did is mark the pixels with another special value (0x001E), during the final
+        // copy pass, I just darken them using the shadow lookup
+    
+        // So first install hooks to write 0x001E instead of 0x001F checkerboard to transparent GUI elements
+        success &= install_return_hook(
+            gui_base + GUI_FILL_STIPPLE_RECTANGLE_16_FUNCTION,
+            hook_fill_stipple_rectangle_16,
+            gui_base,
+            &GUI_STIPPLE_HOOK,
+        );
+        success &= install_return_hook(
+            gui_base + GUI_FILL_CHECKER_RECTANGLE_16_FUNCTION,
+            hook_fill_checker_rectangle_16,
+            gui_base,
+            &GUI_CHECKER_HOOK,
+        );
+    
+        // And then hook the final copy pass to composite these pixels onto the final image
+        success &= install_return_hook(
+            gfx_base + GFX_COMPOSITE_VISIBLE_GUI_SURFACES_FUNCTION,
+            hook_composite_visible_gui_surfaces,
+            gfx_base,
+            &GUI_COMPOSITE_HOOK,
+        );
+    }
 
     return success;
 }

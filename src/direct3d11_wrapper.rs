@@ -907,7 +907,7 @@ fn disable_compatibility_checks(main_base: usize, gfx_base: usize) -> bool
     return success;
 }
 
-pub fn install_direct3d11_display_wrapper() -> bool
+pub fn install_direct3d11_display_wrapper(launcher_settings: &LauncherSettings) -> bool
 {
     let main_base = unsafe { GetModuleHandleA(b"S4_Main.exe\0".as_ptr()) } as usize;
     let gfx_base = unsafe { GetModuleHandleA(b"GfxEngine.dll\0".as_ptr()) } as usize;

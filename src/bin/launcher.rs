@@ -259,7 +259,19 @@ fn spawn_pipe_reader(read_pipe: HANDLE, sender: Sender<LauncherEvent>, context: 
     });
 }
 
-fn launch_game(queue_sender: Sender<LauncherEvent>, context: egui::Context)
+struct LauncherSettings
+{
+    resolution_width: u32,
+    resolution_height: u32,
+    dx11_presenter: bool,
+    in_game_resolution: bool,
+    center_zoom: bool,
+    skip_intro_trailers: bool,
+    transparent_shadows: bool,
+    transparent_ui: bool
+}
+
+fn launch_game(launcher_settings: LauncherSettings, queue_sender: Sender<LauncherEvent>, context: egui::Context)
 {
     let mut current_path = std::env::current_exe().unwrap();
     current_path.pop();
@@ -293,6 +305,16 @@ fn launch_game(queue_sender: Sender<LauncherEvent>, context: egui::Context)
         }
         // Only the child should inherit write_pipe, so keep read_pipe non inheritable.
         SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
+        // Set all the data
+        std::env::set_var("S4_RES_W", launcher_settings.resolution_width.to_string());
+        std::env::set_var("S4_RES_H", launcher_settings.resolution_height.to_string());
+        std::env::set_var("S4_DX11_PRESENTER", launcher_settings.dx11_presenter.to_string());
+        std::env::set_var("S4_IN_GAME_RESOLUTION", launcher_settings.in_game_resolution.to_string());
+        std::env::set_var("S4_CENTER_ZOOM", launcher_settings.center_zoom.to_string());
+        std::env::set_var("S4_SKIP_TRAILERS", launcher_settings.skip_intro_trailers.to_string());
+        std::env::set_var("S4_TRANSPARENT_SHADOWS", launcher_settings.transparent_shadows.to_string());
+        std::env::set_var("S4_TRANSPARENT_UI", launcher_settings.transparent_ui.to_string());
 
         let mut startup_info: STARTUPINFOA = zeroed();
         startup_info.cb = std::mem::size_of::<STARTUPINFOA>() as DWORD;
@@ -452,8 +474,8 @@ struct LauncherGui
     game_path: String,
     tab: Tab,
     resolution_index: usize,
-    resolution_x: usize,
-    resolution_y: usize,
+    resolution_x: u32,
+    resolution_y: u32,
     window_mode: WindowMode,
     // Patch toggles
     skip_trailers: bool,
@@ -618,7 +640,17 @@ impl LauncherGui
                     self.game_running = true;
                     self.tab = Tab::Console;
                     let ctx = ui.ctx().clone();
-                    std::thread::spawn(move || launch_game(sender, ctx));
+                    let settings = LauncherSettings {
+                        resolution_height: self.resolution_y,
+                        resolution_width: self.resolution_x,
+                        dx11_presenter: self.dx11_wrapper,
+                        in_game_resolution: self.in_game_resolution,
+                        center_zoom: self.center_zoom,
+                        skip_intro_trailers: self.skip_trailers,
+                        transparent_shadows: self.transparent_shadows,
+                        transparent_ui: self.transparent_ui
+                    };
+                    std::thread::spawn(move || launch_game(settings, sender, ctx));
                 }
             });
             ui.add_space(4.0);
@@ -743,7 +775,7 @@ impl LauncherGui
                     {
                         Self::toggle_row(
                             ui,
-                            "Transparent shadows",
+                            "Transparent UI",
                             "Enables UI transparency instead of dithering",
                             &mut self.transparent_ui
                         );

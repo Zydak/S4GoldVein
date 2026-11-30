@@ -58,14 +58,16 @@ unsafe extern "cdecl" fn hook_render_camera_window_landscape(registers: *mut Reg
     unsafe { original_function(tile_x, tile_y) as usize }
 }
 
-pub fn install_in_game_hd() -> bool
+pub fn install_in_game_hd(launcher_settings: &LauncherSettings) -> bool
 {
     let main_base = unsafe { GetModuleHandleA(b"S4_Main.exe\0".as_ptr()) } as usize;
     let gfx_base = unsafe { GetModuleHandleA(b"GfxEngine.dll\0".as_ptr()) } as usize;
     let gui_base = unsafe { GetModuleHandleA(b"GuiEngine2.dll\0".as_ptr()) } as usize;
 
-    let width: u32 = 1920;
-    let height: u32 = 1080;
+    let width: u32 = launcher_settings.resolution_width;
+    let height: u32 = launcher_settings.resolution_height;
+
+    println!("Resolution: {width}x{height}");
 
     let width_bytes = width.to_le_bytes();
     let height_bytes = height.to_le_bytes();
@@ -79,10 +81,33 @@ pub fn install_in_game_hd() -> bool
     let mut success: bool = write_text_section(gfx_base + GFX_MODE_3_WIDTH_IMMEDIATE, &width_bytes);
     success &= write_text_section(gfx_base + GFX_MODE_3_HEIGHT_IMMEDIATE, &height_bytes);
 
-    // I also modify the sizes for mode 3 inside S4_Main executable. They don't seem to do much and it works without this
-    // but better safe than sorry I guess. Just make the state consistent everywhere
+    // success &= write_text_section(gfx_base + GFX_MODE_1_WIDTH_IMMEDIATE, &height_bytes);
+    // success &= write_text_section(gfx_base + GFX_MODE_1_HEIGHT_IMMEDIATE, &height_bytes);
+
+    // success &= write_text_section(gfx_base + GFX_MODE_2_WIDTH_IMMEDIATE, &height_bytes);
+    // success &= write_text_section(gfx_base + GFX_MODE_2_HEIGHT_IMMEDIATE, &height_bytes);
+
+    // success &= write_text_section(gfx_base + GFX_MODE_3_WIDTH_IMMEDIATE, &height_bytes);
+    // success &= write_text_section(gfx_base + GFX_MODE_3_HEIGHT_IMMEDIATE, &height_bytes);
+
+    // success &= write_text_section(gfx_base + GFX_MODE_4_WIDTH_IMMEDIATE, &height_bytes);
+    // success &= write_text_section(gfx_base + GFX_MODE_4_HEIGHT_IMMEDIATE, &height_bytes);
+
+    // Also modify the sizes for mode 3 inside S4_Main executable.
+    // success &= write_text_section(main_base + S4_MAIN_MODE_2_WIDTH_TABLE_ENTRY, &width_bytes);
+    // success &= write_text_section(main_base + S4_MAIN_MODE_2_HEIGHT_TABLE_ENTRY, &height_bytes);
+
+    // success &= write_text_section(main_base + S4_MAIN_MODE_1_WIDTH_TABLE_ENTRY, &width_bytes);
+    // success &= write_text_section(main_base + S4_MAIN_MODE_1_HEIGHT_TABLE_ENTRY, &height_bytes);
+
+    // success &= write_text_section(main_base + S4_MAIN_MODE_2_WIDTH_TABLE_ENTRY, &width_bytes);
+    // success &= write_text_section(main_base + S4_MAIN_MODE_2_HEIGHT_TABLE_ENTRY, &height_bytes);
+
     success &= write_text_section(main_base + S4_MAIN_MODE_3_WIDTH_TABLE_ENTRY, &width_bytes);
     success &= write_text_section(main_base + S4_MAIN_MODE_3_HEIGHT_TABLE_ENTRY, &height_bytes);
+
+    // success &= write_text_section(main_base + S4_MAIN_MODE_4_WIDTH_TABLE_ENTRY, &width_bytes);
+    // success &= write_text_section(main_base + S4_MAIN_MODE_4_HEIGHT_TABLE_ENTRY, &height_bytes);
 
     // The game was made to work at completely hardcoded resolutions, so when extending from the biggest
     // possible one (1280x1024) the left panel will have a 56 pixel tall gap below it. To save the resources
@@ -134,8 +159,11 @@ pub fn install_in_game_hd() -> bool
         &CAMERA_WINDOW_HOOK,
     );
 
-    // Also patch the zoom, originally in the game it zooms into width/3, change to width/2 since it looks nicer
-    write_text_section(main_base + S4_MAIN_ZOOM_COORDINATES_INSTRUCTION, &[0x8B, 0xD7, 0xD1, 0xFA, 0x90, 0x90, 0x90]);
+    if launcher_settings.center_zoom
+    {
+        // Also patch the zoom, originally in the game it zooms into width/3, change to width/2 since it looks nicer
+        write_text_section(main_base + S4_MAIN_ZOOM_COORDINATES_INSTRUCTION, &[0x8B, 0xD7, 0xD1, 0xFA, 0x90, 0x90, 0x90]);
+    }
 
     return success;
 }

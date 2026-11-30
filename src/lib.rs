@@ -117,18 +117,79 @@ fn disable_intro_videos() -> bool
     return write_text_section(main_base + S4_MAIN_STARTUP_INTRO_TRAILERS_GATE_JUMP, &[0xE9, 0xAE, 0x00, 0x00, 0x00, 0x90]);
 }
 
+fn get_launcher_settings() -> Result<LauncherSettings, Box<dyn std::error::Error>>
+{
+    let mut settings: LauncherSettings = LauncherSettings::default();
+
+    if let Ok(width) = std::env::var("S4_RES_W")
+    {
+        settings.resolution_width = width.parse()?;
+    }
+    if let Ok(height) = std::env::var("S4_RES_H")
+    {
+        settings.resolution_height = height.parse()?;
+    }
+    if let Ok(dx11) = std::env::var("S4_DX11_PRESENTER")
+    {
+        settings.dx11_presenter = dx11.parse()?;
+    }
+    if let Ok(in_game_resolution) = std::env::var("S4_IN_GAME_RESOLUTION")
+    {
+        settings.in_game_resolution = in_game_resolution.parse()?;
+    }
+    if let Ok(center_zoom) = std::env::var("S4_CENTER_ZOOM")
+    {
+        settings.center_zoom = center_zoom.parse()?;
+    }
+    if let Ok(skip_intro_trailers) = std::env::var("S4_SKIP_TRAILERS")
+    {
+        settings.skip_intro_trailers = skip_intro_trailers.parse()?;
+    }
+    if let Ok(transparent_shadows) = std::env::var("S4_TRANSPARENT_SHADOWS")
+    {
+        settings.transparent_shadows = transparent_shadows.parse()?;
+    }
+    if let Ok(transparent_ui) = std::env::var("S4_TRANSPARENT_UI")
+    {
+        settings.transparent_ui = transparent_ui.parse()?;
+    }
+
+    return Ok(settings);
+}
+
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
-pub unsafe extern "system" fn DllMain(_hinst_dll: HINSTANCE, fdw_reason: DWORD, _lpv_reserved: LPVOID) -> BOOL
+unsafe extern "system" fn DllMain(_hinst_dll: HINSTANCE, fdw_reason: DWORD, _lpv_reserved: LPVOID) -> BOOL
 {
     if fdw_reason == DLL_PROCESS_ATTACH
     {
-        setup_output_redirect();
-        // Windows API has inverted return code for whatever reason :p. 0 means error otherwise success, who tf designed this shit
-        return (disable_intro_videos() && 
-            in_game_hd::install_in_game_hd()
-            && transparency::install_transparency_no_dither()
-            && direct3d11_wrapper::install_direct3d11_display_wrapper()) as i32;
+        if let Ok(settings) = get_launcher_settings()
+        {
+            setup_output_redirect();
+            let mut success = true;
+            if settings.skip_intro_trailers
+            {
+                success &= disable_intro_videos();
+            }
+            if settings.in_game_resolution
+            {
+                success &= in_game_hd::install_in_game_hd(&settings);
+            }
+            success &= transparency::install_transparency_no_dither(&settings);
+
+            if settings.dx11_presenter
+            {
+                success &= direct3d11_wrapper::install_direct3d11_display_wrapper(&settings);
+            }
+
+            // Windows API has inverted return code for whatever reason :p. 0 means error otherwise success, who tf designed this shit
+            return success as i32;
+        }
+        else
+        {
+            println!("[DLL] FAILED TO LOAD LAUNCHER SETTINGS! Something got fucked up, aborting");
+            return 0;
+        }
     }
 
     return 1;
