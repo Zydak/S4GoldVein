@@ -134,5 +134,8 @@ pub fn install_in_game_hd() -> bool
         &CAMERA_WINDOW_HOOK,
     );
 
+    // Also patch the zoom, originally in the game it zooms into width/3, change to width/2 since it looks nicer
+    write_text_section(main_base + S4_MAIN_ZOOM_COORDINATES_INSTRUCTION, &[0x8B, 0xD7, 0xD1, 0xFA, 0x90, 0x90, 0x90]);
+
     return success;
 }
