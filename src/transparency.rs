@@ -1,6 +1,6 @@
 use crate::utility::*;
 use std::{ffi::c_void, ptr::null_mut, sync::{Mutex, atomic::{AtomicPtr, AtomicUsize, Ordering}}};
-use ilhook::x86::{CallbackOption, HookFlags, HookPoint, HookType, Hooker, JmpToRetRoutine, Registers, RetnRoutine};
+use ilhook::x86::{HookPoint, Registers};
 
 static GUI_STIPPLE_HOOK: AtomicPtr<HookPoint> = AtomicPtr::new(null_mut());
 static GUI_CHECKER_HOOK: AtomicPtr<HookPoint> = AtomicPtr::new(null_mut());

@@ -3,3 +3,6 @@ target = "i686-pc-windows-gnu"
 
 [target.i686-pc-windows-gnu]
 runner = "./scripts/run.sh"
+
+[alias]
+compile_shaders = "run --bin compile_shaders"

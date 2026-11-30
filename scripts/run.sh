@@ -6,6 +6,12 @@ BINARY_NAME=$(basename "$BINARY_PATH")
 BINARY_DIR=$(dirname "$BINARY_PATH")
 DLL_PATH="$BINARY_DIR/s4_mod.dll"
 
+# if compile_shaders is invoked run it inside this folder
+if [ "$BINARY_NAME" = "compile_shaders.exe" ]; then
+    WINEDEBUG=-all wine "$BINARY_PATH"
+    exit $?
+fi
+
 TARGET_DIR="../.."
 
 echo "Copying $BINARY_NAME and s4_mod.dll up 3 directories..."

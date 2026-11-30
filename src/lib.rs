@@ -5,11 +5,8 @@ mod transparency;
 mod in_game_hd;
 mod direct3d11_presenter;
 mod direct3d11_wrapper;
-use std::{ffi::c_void, ptr::null_mut, sync::{Mutex, atomic::{AtomicPtr, AtomicUsize, Ordering}}};
 
-use ilhook::x86::{CallbackOption, HookFlags, HookPoint, HookType, Hooker, JmpToRetRoutine, Registers, RetnRoutine};
 use utility::*;
-use transparency::*;
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]

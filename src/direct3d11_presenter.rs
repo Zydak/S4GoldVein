@@ -2,13 +2,13 @@ use windows::
 {
     Win32::
     {
-        Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Foundation::{HMODULE, HWND, RECT},
         Graphics::
         {
             Direct3D::
             {
                 D3D11_SRV_DIMENSION_TEXTURE2D, D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
-                D3D_FEATURE_LEVEL_11_0, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, Fxc::D3DCompile, ID3DBlob,
+                D3D_FEATURE_LEVEL_11_0, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             },
             Direct3D11::
             {
@@ -26,23 +26,18 @@ use windows::
                 DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_DISCARD, DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIFactory, IDXGISwapChain,
             },
-            Gdi::{GetMonitorInfoA, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient},
         },
-        UI::WindowsAndMessaging::
-        {
-            AdjustWindowRectEx, CallWindowProcA, GetClientRect, GetWindowRect, GWL_STYLE, GWL_WNDPROC, IsIconic,
-            SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_SHOW, SetWindowLongA, SetWindowPos,
-            ShowWindow, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-            WM_MBUTTONUP, WM_MOUSEWHEEL, WM_MOUSEMOVE, WM_MOVE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE,
-            WM_SYSKEYDOWN, WNDPROC, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
-        },
+        UI::WindowsAndMessaging::GetClientRect,
     },
-    core::{BOOL, Interface, PCSTR, s},
+    core::{BOOL, Interface},
 };
-
 
 const DEFAULT_WINDOW_WIDTH: i32 = 800;
 const DEFAULT_WINDOW_HEIGHT: i32 = 600;
+
+// Precompiled shader bytecode generated from shaders/presenter.hlsl so we never depend on d3dcompiler_47 at runtime.
+const VERTEX_SHADER_BYTECODE: &[u8] = include_bytes!("../shaders/vertex_shader.cso");
+const PIXEL_SHADER_BYTECODE: &[u8] = include_bytes!("../shaders/pixel_shader.cso");
 
 #[repr(C)]
 struct ShaderConstants
@@ -52,53 +47,6 @@ struct ShaderConstants
     is_rgb565: u32,
     padding: u32,
 }
-
-const HLSL_SHADER_SOURCE: &[u8] = b"\
-Texture2D<uint> source_texture : register(t0);
-cbuffer Parameters : register(b0)
-{
-    uint source_width;
-    uint source_height;
-    uint is_rgb565;
-    uint padding;
-};
-
-struct VertexOutput
-{
-    float4 position : SV_Position;
-    float2 texture_coordinate : TEXCOORD0;
-};
-
-VertexOutput vertex_main(uint vertex_identifier : SV_VertexID)
-{
-    // Clockwise fullscreen triangle
-    float x = (vertex_identifier == 1) ? 3.0 : -1.0;
-    float y = (vertex_identifier == 2) ? -3.0 : 1.0;
-    output.position = float4(x, y, 0.0, 1.0);
-    output.texture_coordinate = float2((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-    return output;
-}
-
-float4 pixel_main(VertexOutput input) : SV_Target
-{
-    int x = clamp(int(input.texture_coordinate.x * float(source_width)), 0, int(source_width) - 1);
-    int y = clamp(int(input.texture_coordinate.y * float(source_height)), 0, int(source_height) - 1);
-    uint raw = source_texture.Load(int3(x, y, 0));
-
-    if (is_rgb565 != 0)
-    {
-        float red   = float((raw >> 11) & 31) / 31.0;
-        float green = float((raw >> 5)  & 63) / 63.0;
-        float blue  = float( raw        & 31) / 31.0;
-        return float4(red, green, blue, 1.0);
-    }
-
-    float red   = float((raw >> 10) & 31) / 31.0;
-    float green = float((raw >> 5)  & 31) / 31.0;
-    float blue  = float( raw        & 31) / 31.0;
-    return float4(red, green, blue, 1.0);
-}
-";
 
 pub struct Direct3D11Presenter
 {
@@ -119,46 +67,6 @@ pub struct Direct3D11Presenter
 }
 
 unsafe impl Send for Direct3D11Presenter {}
-
-unsafe fn compile_hlsl_shader(entry_point: PCSTR, target_profile: PCSTR) -> Option<Vec<u8>>
-{
-    let mut code_blob: Option<ID3DBlob> = None;
-    let mut error_blob: Option<ID3DBlob> = None;
-    let compile_result = unsafe
-    {
-        D3DCompile(
-            HLSL_SHADER_SOURCE.as_ptr().cast(),
-            HLSL_SHADER_SOURCE.len(),
-            s!("direct3d11_wrapper.hlsl"),
-            None,
-            None,
-            entry_point,
-            target_profile,
-            0,
-            0,
-            &mut code_blob,
-            Some(&mut error_blob),
-        )
-    };
-
-    if let Err(error) = compile_result
-    {
-        if let Some(blob) = error_blob
-        {
-            let error_bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
-            println!("[Direct3D11] Shader compilation failed ({}): {}", error.code(), String::from_utf8_lossy(error_bytes));
-        }
-        else
-        {
-            println!("[Direct3D11] Shader compilation failed: {}", error);
-        }
-        return None;
-    }
-
-    let blob = code_blob?;
-    let compiled_bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) }.to_vec();
-    return Some(compiled_bytes);
-}
 
 impl Direct3D11Presenter
 {
@@ -233,13 +141,10 @@ impl Direct3D11Presenter
             }
         }
 
-        let vertex_bytecode = unsafe { compile_hlsl_shader(s!("vertex_main"), s!("vs_4_0")) }?;
-        let pixel_bytecode = unsafe { compile_hlsl_shader(s!("pixel_main"), s!("ps_4_0")) }?;
-
         let mut vertex_shader: Option<ID3D11VertexShader> = None;
         let mut pixel_shader: Option<ID3D11PixelShader> = None;
-        if unsafe { device.CreateVertexShader(&vertex_bytecode, None, Some(&mut vertex_shader)) }.is_err()
-            || unsafe { device.CreatePixelShader(&pixel_bytecode, None, Some(&mut pixel_shader)) }.is_err()
+        if unsafe { device.CreateVertexShader(VERTEX_SHADER_BYTECODE, None, Some(&mut vertex_shader)) }.is_err()
+            || unsafe { device.CreatePixelShader(PIXEL_SHADER_BYTECODE, None, Some(&mut pixel_shader)) }.is_err()
         {
             return None;
         }
@@ -358,15 +263,26 @@ impl Direct3D11Presenter
         return true;
     }
 
-    unsafe fn ensure_swap_chain_size(&mut self) -> bool
+    pub fn swap_chain_dimensions(&self) -> (u32, u32)
+    {
+        return (self.swap_chain_width, self.swap_chain_height);
+    }
+
+    pub unsafe fn set_fullscreen_state(&mut self, fullscreen_enabled: bool) -> bool
+    {
+        return unsafe { self.swap_chain.SetFullscreenState(fullscreen_enabled, None) }.is_ok();
+    }
+
+    pub unsafe fn sync_swap_chain_size(&mut self, force_resize: bool) -> bool
     {
         let mut client_rectangle = RECT::default();
         let _ = unsafe { GetClientRect(self.window_handle, &mut client_rectangle) };
         let client_width = (client_rectangle.right - client_rectangle.left).max(1) as u32;
         let client_height = (client_rectangle.bottom - client_rectangle.top).max(1) as u32;
 
-        if client_width != self.swap_chain_width || client_height != self.swap_chain_height
+        if force_resize || client_width != self.swap_chain_width || client_height != self.swap_chain_height
         {
+            // Drop the old render target view first or DXGI refuses to resize the backbuffer.
             self.render_target_view = None;
             if unsafe { self.swap_chain.ResizeBuffers(0, client_width, client_height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0)) }
                 .is_err()
@@ -381,9 +297,17 @@ impl Direct3D11Presenter
         return true;
     }
 
-    pub unsafe fn present_pixels(&mut self, source_pixels: *const u16, source_pitch_bytes: u32, width: u32, height: u32, is_rgb565: bool) -> bool
+    pub unsafe fn present_pixels(
+        &mut self,
+        source_pixels: *const u16,
+        source_pitch_bytes: u32,
+        width: u32,
+        height: u32,
+        is_rgb565: bool,
+        viewport_rectangle: (i32, i32, i32, i32),
+    ) -> bool
     {
-        if !unsafe { self.ensure_swap_chain_size() }
+        if !unsafe { self.sync_swap_chain_size(false) }
         {
             return false;
         }
@@ -408,6 +332,7 @@ impl Direct3D11Presenter
         {
             return false;
         }
+        // Copy row by row because the game surface and the GPU texture can pad each scanline to different pitches.
         let copy_row_bytes = (width as usize * 2)
             .min(source_pitch_bytes as usize)
             .min(mapped_texture.RowPitch as usize);
@@ -443,10 +368,10 @@ impl Direct3D11Presenter
         let black = [0.0f32, 0.0f32, 0.0f32, 1.0f32];
         let viewport = D3D11_VIEWPORT
         {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: self.swap_chain_width as f32,
-            Height: self.swap_chain_height as f32,
+            TopLeftX: viewport_rectangle.0 as f32,
+            TopLeftY: viewport_rectangle.1 as f32,
+            Width: viewport_rectangle.2.max(1) as f32,
+            Height: viewport_rectangle.3.max(1) as f32,
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
@@ -456,6 +381,7 @@ impl Direct3D11Presenter
 
         unsafe
         {
+            // Clear to black for pillarbox or letterbox bars, and rebind the render target every frame since Flip model clears it after Present.
             self.device_context.ClearRenderTargetView(&render_target_view, &black);
             self.device_context.OMSetRenderTargets(Some(&render_targets), None);
             self.device_context.RSSetViewports(Some(&[viewport]));

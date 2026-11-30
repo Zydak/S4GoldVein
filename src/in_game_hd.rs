@@ -1,6 +1,6 @@
 use crate::utility::*;
-use std::{ffi::c_void, ptr::null_mut, sync::{Mutex, atomic::{AtomicPtr, AtomicUsize, Ordering}}};
-use ilhook::x86::{CallbackOption, HookFlags, HookPoint, HookType, Hooker, JmpToRetRoutine, Registers, RetnRoutine};
+use std::{ffi::c_void, ptr::null_mut, sync::atomic::AtomicPtr};
+use ilhook::x86::{HookPoint, Registers};
 
 static CAMERA_WINDOW_HOOK: AtomicPtr<HookPoint> = AtomicPtr::new(null_mut());
 

@@ -1,7 +1,5 @@
-#![cfg_attr(debug_assertions, allow(dead_code, unused_variables, unused_imports))]
-
-use std::{ffi::c_void, ptr::null_mut, sync::{Mutex, atomic::{AtomicPtr, AtomicUsize, Ordering}}};
-use ilhook::x86::{CallbackOption, HookFlags, HookPoint, HookType, Hooker, JmpToRetRoutine, Registers, RetnRoutine};
+use std::{ffi::c_void, ptr::null_mut, sync::{atomic::{AtomicPtr, Ordering}}};
+use ilhook::x86::{CallbackOption, HookFlags, HookPoint, HookType, Hooker, JmpToRetRoutine, RetnRoutine};
 
 pub type BOOL = i32;
 pub type DWORD = u32;
@@ -12,8 +10,6 @@ pub type HINSTANCE = *mut c_void;
 
 pub const DLL_PROCESS_ATTACH: DWORD = 1;
 pub const PAGE_EXECUTE_READWRITE: DWORD = 0x40;
-pub const MB_OK: u32 = 0x00000000;
-pub const MB_ICONINFORMATION: u32 = 0x00000040;
 
 #[link(name = "kernel32")]
 unsafe extern "system"
@@ -22,14 +18,13 @@ unsafe extern "system"
     pub unsafe fn VirtualProtect(lpAddress: LPVOID, dwSize: usize, flNewProtect: DWORD, lpflOldProtect: *mut DWORD) -> BOOL;
     pub unsafe fn FlushInstructionCache(hProcess: HANDLE, lpBaseAddress: *const c_void, dwSize: usize) -> BOOL;
     pub unsafe fn GetCurrentProcess() -> HANDLE;
-    pub unsafe fn ExitProcess(uExitCode: u32) -> !;
     pub unsafe fn AllocConsole() -> BOOL;
 }
 
 #[link(name = "user32")]
 unsafe extern "system"
 {
-    pub unsafe fn MessageBoxA(hWnd: *mut c_void, lpText: LPCSTR, lpCaption: LPCSTR, uType: u32) -> i32;
+    pub unsafe fn _MessageBoxA(hWnd: *mut c_void, lpText: LPCSTR, lpCaption: LPCSTR, uType: u32) -> i32;
 }
 
 pub fn write_text_section(address: usize, bytes: &[u8]) -> bool
@@ -300,7 +295,6 @@ pub const GFX_RENDER_BACKEND_GUI_COMPOSITED_LATCH_OFFSET: usize = 0x71B;
 
 pub const GFX_MODE_3_WIDTH_IMMEDIATE: usize = 0x18C1069A - GFX_BASE_ADDRESS_IDA;
 pub const GFX_MODE_3_HEIGHT_IMMEDIATE: usize = 0x18C1069F - GFX_BASE_ADDRESS_IDA;
-pub const GFX_GUI_SURFACE_SLOT5_HEIGHT_CLASS2: usize = 0x18C33510 - GFX_BASE_ADDRESS_IDA;
 pub const GFX_ACTIVE_RENDER_CONFIGURATION: usize = 0x18C38FC8 - GFX_BASE_ADDRESS_IDA;
 pub const GFX_CAMERA_WINDOW_SCREEN_X: usize = 0x18C39040 - GFX_BASE_ADDRESS_IDA;
 pub const GFX_CAMERA_WINDOW_SCREEN_Y: usize = 0x18C39044 - GFX_BASE_ADDRESS_IDA;
@@ -370,7 +364,6 @@ pub const S4_MAIN_RESOLUTION_TABLE: usize = 0x00665B40 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_RENDER_CONFIG_HEADER: usize = 0x007B9398 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_RENDER_CONFIG_RESOLUTION_MODE: usize = 0x007B93A0 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_VIEWPORT_LEFT_EDGE_ARGUMENT: usize = 0x004CA9F9 - S4_MAIN_ADDRESS_IDA;
-pub const S4_MAIN_CGFXMANAGER_GET_GUI_IMAGE_FUNCTION: usize = 0x00585E30 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_APPLY_RENDER_WINDOW_STYLE_AND_SIZE_FUNCTION: usize = 0x004ED2B0 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_EVENT22_SKIP_MINIMIZE_JUMP: usize = 0x004EA706 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_WINDOW_HANDLE: usize = 0x00A326AC - S4_MAIN_ADDRESS_IDA;
@@ -385,7 +378,4 @@ pub const GUI_BASE_ADDRESS_IDA: usize = 0x18800000;
 // Relative Virtual Addresses
 pub const GUI_FILL_STIPPLE_RECTANGLE_16_FUNCTION: usize = 0x188023D0 - GUI_BASE_ADDRESS_IDA;
 pub const GUI_FILL_CHECKER_RECTANGLE_16_FUNCTION: usize = 0x18802510 - GUI_BASE_ADDRESS_IDA;
-pub const GUI_OPEN_DIALOG_FUNCTION: usize = 0x188039F0 - GUI_BASE_ADDRESS_IDA;
-pub const GUI_SET_BUFFER_POINTER: usize = 0x18811B08 - GUI_BASE_ADDRESS_IDA;
-pub const GUI_REDRAW_DIALOG_SIZE_GUARD_INSTRUCTION: usize = 0x18803DB7 - GUI_BASE_ADDRESS_IDA;
 pub const GUI_SET_WIDTH_OF_LEFT_GUI_BORDER_ARGUMENT: usize = 0x1880776C - GUI_BASE_ADDRESS_IDA;
