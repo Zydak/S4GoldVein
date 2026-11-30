@@ -3,6 +3,9 @@ name = "hello_dll"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+eframe = ["dep:eframe"]
+
 [dependencies]
 ilhook = { version = "2", default-features = false, features = ["x86"] }
 windows = { version = "0.60", features = [
@@ -15,10 +18,12 @@ windows = { version = "0.60", features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ] }
+eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts"] }
 
 [[bin]]
 name = "launcher"
 path = "src/bin/launcher.rs"
+required-features = ["eframe"]
 
 [[bin]]
 name = "compile_shaders"

@@ -19,6 +19,7 @@ unsafe extern "system"
     pub unsafe fn FlushInstructionCache(hProcess: HANDLE, lpBaseAddress: *const c_void, dwSize: usize) -> BOOL;
     pub unsafe fn GetCurrentProcess() -> HANDLE;
     pub unsafe fn AllocConsole() -> BOOL;
+    pub unsafe fn TerminateProcess(hProcess: HANDLE, uExitCode: DWORD) -> BOOL;
 }
 
 #[link(name = "user32")]
