@@ -5,6 +5,8 @@ edition = "2024"
 
 [features]
 eframe = ["dep:eframe"]
+serde = ["dep:serde"]
+serde_json = ["dep:serde_json"]
 
 [dependencies]
 ilhook = { version = "2", default-features = false, features = ["x86"] }
@@ -15,15 +17,31 @@ windows = { version = "0.60", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 eframe = { version = "0.37", optional = true, default-features = false, features = ["glow", "default_fonts"] }
+serde = { version = "1.0.229", features = ["derive"], optional = true }
+serde_json = { version = "1.0.154", optional = true }
 
 [[bin]]
 name = "launcher"
 path = "src/bin/launcher.rs"
-required-features = ["eframe"]
+required-features = ["serde", "serde_json", "eframe"]
 
 [[bin]]
 name = "compile_shaders"

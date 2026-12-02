@@ -146,21 +146,21 @@ unsafe extern "cdecl" fn hook_software_shadow_clipped(registers: *mut Registers,
 // In software renderer the shadows are dithered black instead of being translucent. Unfortunately the code that did the
 // dithering got inlined at 60+ sites inside 7 different draw sprite functions. So the easiest thing to do here is to just
 // pattern match all these 60+ sites and change the shadow dithering to use transparency instead.
-fn install_software_shadow_hooks(graphics_base: usize) -> bool
+fn install_software_shadow_hooks(graphics_base: usize) -> Result<(), Box<dyn std::error::Error>>
 {
     GFX_BASE_ADDRESS.store(graphics_base, Ordering::Relaxed);
 
     let Some(text) = find_text_section(graphics_base)
     else
     {
-        return false;
+        return Err("Failed to find text section!".into());
     };
 
     let text_start = text.as_ptr() as usize;
     let Ok(mut hooks) = SOFTWARE_SHADOW_HOOKS.lock()
     else
     {
-        return false;
+        return Err("Failed to lock SOFTWARE_SHADOW_HOOKS mutex? Should never happen.".into());
     };
 
     // Clipped pattern: test dword_18CB7E14, 1; jz +2; neg edx; dec eax; jz rel32
@@ -208,26 +208,24 @@ fn install_software_shadow_hooks(graphics_base: usize) -> bool
 
     if clipped_sites.is_empty() || unclipped_sites.is_empty()
     {
-        return false;
+        return Err("Failed to find any software shadow hook sites? Wtf".into());
     }
+
+    let clipped_count = clipped_sites.len();
+    let unclipped_count = unclipped_sites.len();
 
     for (hook_address, resume_address) in clipped_sites
     {
-        if !install_jump_to_return_hook(hook_address, resume_address, hook_software_shadow_clipped, &mut hooks)
-        {
-            return false;
-        }
+        install_jump_to_return_hook(hook_address, resume_address, hook_software_shadow_clipped, &mut hooks)?;
     }
 
     for (hook_address, resume_address) in unclipped_sites
     {
-        if !install_jump_to_return_hook(hook_address, resume_address, hook_software_shadow_unclipped, &mut hooks)
-        {
-            return false;
-        }
+        install_jump_to_return_hook(hook_address, resume_address, hook_software_shadow_unclipped, &mut hooks)?;
     }
 
-    return true;
+    println!("[Transparency] Hooked {clipped_count} clipped + {unclipped_count} unclipped shadow loops");
+    return Ok(());
 }
 
 // Composite our semi transparent pixels onto the finalRenderSurfacePointer (+0x3C):
@@ -437,10 +435,10 @@ unsafe extern "cdecl" fn hook_composite_visible_gui_surfaces(_registers: *mut Re
     return 1;
 }
 
-pub fn install_transparency_no_dither(launcher_settings: &LauncherSettings) -> bool
+pub fn install_transparency_no_dither(launcher_settings: &LauncherSettings) -> Result<(), Box<dyn std::error::Error>>
 {
-    let gfx_base = unsafe { GetModuleHandleA(b"GfxEngine.dll\0".as_ptr()) } as usize;
-    let gui_base = unsafe { GetModuleHandleA(b"GuiEngine2.dll\0".as_ptr()) } as usize;
+    let gfx_base = require_module(b"GfxEngine.dll\0", "GfxEngine.dll")?;
+    let gui_base = require_module(b"GuiEngine2.dll\0", "GuiEngine2.dll")?;
 
     if SHADOW_LOOKUP_TABLE_565_POINTER.load(Ordering::Relaxed).is_null()
     {
@@ -451,11 +449,10 @@ pub fn install_transparency_no_dither(launcher_settings: &LauncherSettings) -> b
         SHADOW_LOOKUP_TABLE_555_POINTER.store(build_shadow_lookup_table(false), Ordering::Release);
     }
 
-    let mut success = true;
     if launcher_settings.transparent_shadows
     {
         // Replace checkerboard shadow dithering with real 16bit alpha blending across all software shadows
-        success &= install_software_shadow_hooks(gfx_base);
+        install_software_shadow_hooks(gfx_base)?;
     }
 
     if launcher_settings.transparent_ui
@@ -466,27 +463,27 @@ pub fn install_transparency_no_dither(launcher_settings: &LauncherSettings) -> b
         // copy pass, I just darken them using the shadow lookup
     
         // So first install hooks to write 0x001E instead of 0x001F checkerboard to transparent GUI elements
-        success &= install_return_hook(
+        install_return_hook(
             gui_base + GUI_FILL_STIPPLE_RECTANGLE_16_FUNCTION,
             hook_fill_stipple_rectangle_16,
             gui_base,
             &GUI_STIPPLE_HOOK,
-        );
-        success &= install_return_hook(
+        )?;
+        install_return_hook(
             gui_base + GUI_FILL_CHECKER_RECTANGLE_16_FUNCTION,
             hook_fill_checker_rectangle_16,
             gui_base,
             &GUI_CHECKER_HOOK,
-        );
+        )?;
     
         // And then hook the final copy pass to composite these pixels onto the final image
-        success &= install_return_hook(
+        install_return_hook(
             gfx_base + GFX_COMPOSITE_VISIBLE_GUI_SURFACES_FUNCTION,
             hook_composite_visible_gui_surfaces,
             gfx_base,
             &GUI_COMPOSITE_HOOK,
-        );
+        )?;
     }
 
-    return success;
+    return Ok(());
 }

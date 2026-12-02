@@ -58,16 +58,18 @@ unsafe extern "cdecl" fn hook_render_camera_window_landscape(registers: *mut Reg
     unsafe { original_function(tile_x, tile_y) as usize }
 }
 
-pub fn install_in_game_hd(launcher_settings: &LauncherSettings) -> bool
+pub fn install_in_game_hd(launcher_settings: &LauncherSettings) -> Result<(), Box<dyn std::error::Error>>
 {
-    let main_base = unsafe { GetModuleHandleA(b"S4_Main.exe\0".as_ptr()) } as usize;
-    let gfx_base = unsafe { GetModuleHandleA(b"GfxEngine.dll\0".as_ptr()) } as usize;
-    let gui_base = unsafe { GetModuleHandleA(b"GuiEngine2.dll\0".as_ptr()) } as usize;
+    let main_base = require_module(b"S4_Main.exe\0", "S4_Main.exe")?;
+    let gfx_base = require_module(b"GfxEngine.dll\0", "GfxEngine.dll")?;
+    let gui_base = require_module(b"GuiEngine2.dll\0", "GuiEngine2.dll")?;
 
     let width: u32 = launcher_settings.resolution_width;
     let height: u32 = launcher_settings.resolution_height;
-
-    println!("Resolution: {width}x{height}");
+    println!(
+        "[HD] Applying in-game HD patches (target={}x{}, center_zoom={})",
+        width, height, launcher_settings.center_zoom
+    );
 
     let width_bytes = width.to_le_bytes();
     let height_bytes = height.to_le_bytes();
@@ -78,36 +80,29 @@ pub fn install_in_game_hd(launcher_settings: &LauncherSettings) -> bool
     // 3. 1280x1024 // buildings + resources + mini view
     // Here I modify the immediates for mode 3 inside the graphics dynamic link library. This is what dictates the render size of the game,
     // but the 1280x1024 still shows up in the game
-    let mut success: bool = write_text_section(gfx_base + GFX_MODE_3_WIDTH_IMMEDIATE, &width_bytes);
-    success &= write_text_section(gfx_base + GFX_MODE_3_HEIGHT_IMMEDIATE, &height_bytes);
-
-    // success &= write_text_section(gfx_base + GFX_MODE_1_WIDTH_IMMEDIATE, &height_bytes);
-    // success &= write_text_section(gfx_base + GFX_MODE_1_HEIGHT_IMMEDIATE, &height_bytes);
-
-    // success &= write_text_section(gfx_base + GFX_MODE_2_WIDTH_IMMEDIATE, &height_bytes);
-    // success &= write_text_section(gfx_base + GFX_MODE_2_HEIGHT_IMMEDIATE, &height_bytes);
-
-    // success &= write_text_section(gfx_base + GFX_MODE_3_WIDTH_IMMEDIATE, &height_bytes);
-    // success &= write_text_section(gfx_base + GFX_MODE_3_HEIGHT_IMMEDIATE, &height_bytes);
-
-    // success &= write_text_section(gfx_base + GFX_MODE_4_WIDTH_IMMEDIATE, &height_bytes);
-    // success &= write_text_section(gfx_base + GFX_MODE_4_HEIGHT_IMMEDIATE, &height_bytes);
+    write_text_section(gfx_base + GFX_MODE_3_WIDTH_IMMEDIATE, &width_bytes, Some(&[0x00, 0x05, 0x00, 0x00]))?;
+    write_text_section(gfx_base + GFX_MODE_3_HEIGHT_IMMEDIATE, &height_bytes, Some(&[0x00, 0x04, 0x00, 0x00]))?;
 
     // Also modify the sizes for mode 3 inside S4_Main executable.
-    // success &= write_text_section(main_base + S4_MAIN_MODE_2_WIDTH_TABLE_ENTRY, &width_bytes);
-    // success &= write_text_section(main_base + S4_MAIN_MODE_2_HEIGHT_TABLE_ENTRY, &height_bytes);
 
-    // success &= write_text_section(main_base + S4_MAIN_MODE_1_WIDTH_TABLE_ENTRY, &width_bytes);
-    // success &= write_text_section(main_base + S4_MAIN_MODE_1_HEIGHT_TABLE_ENTRY, &height_bytes);
+    write_text_section(main_base + S4_MAIN_MODE_3_WIDTH_TABLE_ENTRY, &width_bytes, Some(&[0x00, 0x05, 0x00, 0x00]))?;
+    write_text_section(main_base + S4_MAIN_MODE_3_HEIGHT_TABLE_ENTRY, &height_bytes, Some(&[0x00, 0x04, 0x00, 0x00]))?;
 
-    // success &= write_text_section(main_base + S4_MAIN_MODE_2_WIDTH_TABLE_ENTRY, &width_bytes);
-    // success &= write_text_section(main_base + S4_MAIN_MODE_2_HEIGHT_TABLE_ENTRY, &height_bytes);
+    // Force in-game rendering to always use mode 3 (while keeping the main menu in mode 1 = 800x600).
+    // Replaces `mov ecx, dword_7B8D88` at 0x004EC2BE with `mov ecx, 3; nop` and changes the default ScreenMode push to 3.
+    write_text_section(main_base + S4_MAIN_DEFAULT_SCREEN_MODE_PUSH_IMMEDIATE, &[0x03], Some(&[0x01]))?;
+    write_text_section(
+        main_base + S4_MAIN_INIT_RENDER_ENV_SCREEN_MODE_LOAD,
+        &[0xB9, 0x03, 0x00, 0x00, 0x00, 0x90],
+        Some(&[0x8B, 0x0D, 0x88, 0x8D, 0x7B, 0x00]),
+    )?;
 
-    success &= write_text_section(main_base + S4_MAIN_MODE_3_WIDTH_TABLE_ENTRY, &width_bytes);
-    success &= write_text_section(main_base + S4_MAIN_MODE_3_HEIGHT_TABLE_ENTRY, &height_bytes);
-
-    // success &= write_text_section(main_base + S4_MAIN_MODE_4_WIDTH_TABLE_ENTRY, &width_bytes);
-    // success &= write_text_section(main_base + S4_MAIN_MODE_4_HEIGHT_TABLE_ENTRY, &height_bytes);
+    // Fix left-panel UI mode height thresholds in S4_Main (0x00561430) so intermediate heights don't clip panels:
+    //   height <= 767  (e.g. 600..767): buildings only (UI mode 1)
+    //   768..=1023     (e.g. 768, 900): buildings + resources (UI mode 2)
+    //   height >= 1024 (e.g. 1024, 1080+): buildings + resources + mini camera view (UI mode 3)
+    write_text_section(main_base + S4_MAIN_GUI_LAYOUT_RESOURCES_MIN_HEIGHT_IMMEDIATE, &767u32.to_le_bytes(), Some(&[0x58, 0x02, 0x00, 0x00]))?;
+    write_text_section(main_base + S4_MAIN_GUI_LAYOUT_CAMERA_WINDOW_MIN_HEIGHT_IMMEDIATE, &1023u32.to_le_bytes(), Some(&[0x00, 0x03, 0x00, 0x00]))?;
 
     // The game was made to work at completely hardcoded resolutions, so when extending from the biggest
     // possible one (1280x1024) the left panel will have a 56 pixel tall gap below it. To save the resources
@@ -119,12 +114,12 @@ pub fn install_in_game_hd(launcher_settings: &LauncherSettings) -> bool
     let zero_u32: u32 = 0;
     let zero_bytes = zero_u32.to_le_bytes();
     // Make the graphics engine render the map starting from X=0 instead of X=212
-    success &= write_text_section(gui_base + GUI_SET_WIDTH_OF_LEFT_GUI_BORDER_ARGUMENT, &zero_bytes);
+    write_text_section(gui_base + GUI_SET_WIDTH_OF_LEFT_GUI_BORDER_ARGUMENT, &zero_bytes, Some(&[0xD4, 0x00, 0x00, 0x00]))?;
 
     // Tell S4_Main.exe viewport left edge is 0 (enables mouse input at X < 210 in the bottom left gap)
     // It's fine for gameplay because the left panel is GUI and GUI swallows input events before they're passed
     // down to the gameplay loop
-    success &= write_text_section(main_base + S4_MAIN_VIEWPORT_LEFT_EDGE_ARGUMENT, &zero_bytes);
+    write_text_section(main_base + S4_MAIN_VIEWPORT_LEFT_EDGE_ARGUMENT, &zero_bytes, Some(&[0xD2, 0x00, 0x00, 0x00]))?;
 
     // Important: The game allocates 2 fullscreen surfaces, one for the landscape (persistent across frames, it's just a cache
     // that is shifted in place with DeltaScrollBlit every time camera moves) and the main one that gets presented
@@ -140,30 +135,36 @@ pub fn install_in_game_hd(launcher_settings: &LauncherSettings) -> bool
 
     // Change all references of landscapeCacheSurfacePointer (+0x38) to finalRenderSurfacePointer (+0x3C) inside Gfx_RenderCameraWindowLandscape
     let final_render_surface_offset = [GFX_RENDER_BACKEND_FINAL_RENDER_SURFACE_OFFSET];
-    success &= write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_IS_LOST_SURFACE_IMMEDIATE, &final_render_surface_offset);
-    success &= write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_BLIT_SURFACE_IMMEDIATE, &final_render_surface_offset);
-    success &= write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_LOCK_SURFACE_IMMEDIATE, &final_render_surface_offset);
-    success &= write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_UNLOCK_SURFACE_IMMEDIATE, &final_render_surface_offset);
+    let landscape_cache_surface_offset = [GFX_RENDER_BACKEND_LANDSCAPE_CACHE_SURFACE_OFFSET];
+    write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_IS_LOST_SURFACE_IMMEDIATE, &final_render_surface_offset, Some(&landscape_cache_surface_offset))?;
+    write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_BLIT_SURFACE_IMMEDIATE, &final_render_surface_offset, Some(&landscape_cache_surface_offset))?;
+    write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_LOCK_SURFACE_IMMEDIATE, &final_render_surface_offset, Some(&landscape_cache_surface_offset))?;
+    write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_UNLOCK_SURFACE_IMMEDIATE, &final_render_surface_offset, Some(&landscape_cache_surface_offset))?;
 
     // Since we no longer draw to the landscape cache, skip redundant +0x38 -> +0x3C small camera window blit at 0x18C05940 (xor edi, edi; jmp short 0x18C0598A; nop)
     // We xor edi because that's where the result of the blit is stored, 0 means success
     let skip_small_camera_cache_to_final_blit = [0x33u8, 0xFF, 0xEB, 0x46, 0x90];
-    success &= write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_BLIT_INSTRUCTION, &skip_small_camera_cache_to_final_blit);
+    write_text_section(gfx_base + GFX_RENDER_CAMERA_WINDOW_BLIT_INSTRUCTION, &skip_small_camera_cache_to_final_blit, Some(&[0xA1, 0xF4, 0x64, 0xC6, 0x18]))?;
 
     // In Hardware Landscape mode (LandscapeHardware = 1), the 4 software byte patches above don't redirect Direct3D7 drawing.
     // Hook Gfx_RenderCameraWindowLandscape to switch direct3DDevicePointer's render target to +0x3C during small camera window rendering.
-    success &= install_return_hook(
+    install_return_hook(
         gfx_base + GFX_RENDER_CAMERA_WINDOW_LANDSCAPE_FUNCTION,
         hook_render_camera_window_landscape,
         gfx_base,
         &CAMERA_WINDOW_HOOK,
-    );
+    )?;
 
     if launcher_settings.center_zoom
     {
         // Also patch the zoom, originally in the game it zooms into width/3, change to width/2 since it looks nicer
-        write_text_section(main_base + S4_MAIN_ZOOM_COORDINATES_INSTRUCTION, &[0x8B, 0xD7, 0xD1, 0xFA, 0x90, 0x90, 0x90]);
+        write_text_section(
+            main_base + S4_MAIN_ZOOM_COORDINATES_INSTRUCTION,
+            &[0x8B, 0xD7, 0xD1, 0xFA, 0x90, 0x90, 0x90],
+            Some(&[0xB8, 0x56, 0x55, 0x55, 0x55, 0xF7, 0xEF]),
+        )?;
     }
 
-    return success;
+    println!("[HD] In-game HD patches applied successfully");
+    return Ok(());
 }

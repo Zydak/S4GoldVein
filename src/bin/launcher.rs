@@ -1,196 +1,80 @@
 use std::{
-    ffi::{CString, c_void},
-    mem::zeroed,
-    ptr::null_mut,
+    ffi::{CStr, CString, c_void},
+    mem::{size_of, zeroed},
+    path::Path,
     sync::mpsc::{self, Receiver, Sender},
 };
 
 use eframe::egui;
-
-type BOOL = i32;
-type DWORD = u32;
-type HANDLE = *mut c_void;
-type LPVOID = *mut c_void;
-type LPCSTR = *const i8;
-
-const CREATE_SUSPENDED: DWORD = 0x00000004;
-const MEM_COMMIT: DWORD = 0x1000;
-const MEM_RESERVE: DWORD = 0x2000;
-const PAGE_READWRITE: DWORD = 0x04;
-const INFINITE: DWORD = 0xFFFFFFFF;
-const STARTF_USESTDHANDLES: DWORD = 0x00000100;
-const HANDLE_FLAG_INHERIT: DWORD = 0x00000001;
-
-#[allow(non_snake_case)]
-#[repr(C)]
-struct SECURITY_ATTRIBUTES {
-    nLength: DWORD,
-    lpSecurityDescriptor: LPVOID,
-    bInheritHandle: BOOL,
-}
-
-#[allow(non_snake_case)]
-#[repr(C)]
-struct STARTUPINFOA {
-    cb: DWORD,
-    lpReserved: *mut u8,
-    lpDesktop: *mut u8,
-    lpTitle: *mut u8,
-    dwX: DWORD,
-    dwY: DWORD,
-    dwXSize: DWORD,
-    dwYSize: DWORD,
-    dwXCountChars: DWORD,
-    dwYCountChars: DWORD,
-    dwFillAttribute: DWORD,
-    dwFlags: DWORD,
-    wShowWindow: u16,
-    cbReserved2: u16,
-    lpReserved2: *mut u8,
-    hStdInput: HANDLE,
-    hStdOutput: HANDLE,
-    hStdError: HANDLE,
-}
-
-#[allow(non_snake_case)]
-#[repr(C)]
-struct PROCESS_INFORMATION {
-    hProcess: HANDLE,
-    hThread: HANDLE,
-    dwProcessId: DWORD,
-    dwThreadId: DWORD,
-}
-
-#[link(name = "kernel32")]
-unsafe extern "system"
-{
-    fn CreateProcessA(
-        lpApplicationName: LPCSTR,
-        lpCommandLine: *mut i8,
-        lpProcessAttributes: *mut LPVOID,
-        lpThreadAttributes: *mut LPVOID,
-        bInheritHandles: BOOL,
-        dwCreationFlags: DWORD,
-        lpEnvironment: *mut LPVOID,
-        lpCurrentDirectory: LPCSTR,
-        lpStartupInfo: *mut STARTUPINFOA,
-        lpProcessInformation: *mut PROCESS_INFORMATION,
-    ) -> BOOL;
-
-    fn VirtualAllocEx(hProcess: HANDLE, lpAddress: LPVOID, dwSize: usize, flAllocationType: DWORD, flProtect: DWORD) -> LPVOID;
-    fn WriteProcessMemory(hProcess: HANDLE, lpBaseAddress: LPVOID, lpBuffer: *const c_void, nSize: usize, lpNumberOfBytesWritten: *mut usize) -> BOOL;
-    fn GetModuleHandleA(lpModuleName: LPCSTR) -> HANDLE;
-    fn GetProcAddress(hModule: HANDLE, lpProcName: LPCSTR) -> *mut c_void;
-
-    fn CreateRemoteThread(
-        hProcess: HANDLE,
-        lpThreadAttributes: *mut c_void,
-        dwStackSize: usize,
-        lpStartAddress: *mut c_void,
-        lpParameter: LPVOID,
-        dwCreationFlags: DWORD,
-        lpThreadId: *mut DWORD,
-    ) -> HANDLE;
-
-    fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) -> DWORD;
-    fn GetExitCodeThread(hThread: HANDLE, lpExitCode: *mut DWORD) -> BOOL;
-    fn ResumeThread(hThread: HANDLE) -> DWORD;
-    fn CloseHandle(hObject: HANDLE) -> BOOL;
-
-    fn TerminateProcess(hProcess: HANDLE, uExitCode: DWORD) -> BOOL;
-    fn GetExitCodeProcess(hProcess: HANDLE, lpExitCode: *mut DWORD) -> BOOL;
-    fn CreatePipe(
-        hReadPipe: *mut HANDLE,
-        hWritePipe: *mut HANDLE,
-        lpPipeAttributes: *mut SECURITY_ATTRIBUTES,
-        nSize: DWORD,
-    ) -> BOOL;
-    fn SetHandleInformation(hObject: HANDLE, dwMask: DWORD, dwFlags: DWORD) -> BOOL;
-    fn ReadFile(
-        hFile: HANDLE,
-        lpBuffer: LPVOID,
-        nNumberOfBytesToRead: DWORD,
-        lpNumberOfBytesRead: *mut DWORD,
-        lpOverlapped: LPVOID,
-    ) -> BOOL;
-}
-
-const BIF_RETURNONLYFSDIRS: u32 = 0x0001;
-const BIF_NEWDIALOGSTYLE: u32 = 0x0040;
-const MAX_PATH: usize = 260;
-
-#[allow(non_snake_case)]
-#[repr(C)]
-struct BROWSEINFOA {
-    hwndOwner: HANDLE,
-    pidlRoot: *const c_void,
-    pszDisplayName: *mut i8,
-    lpszTitle: LPCSTR,
-    ulFlags: u32,
-    lpfn: *const c_void,
-    lParam: isize,
-    iImage: i32,
-}
-
-#[link(name = "shell32")]
-unsafe extern "system" {
-    fn SHBrowseForFolderA(lpbi: *mut BROWSEINFOA) -> *mut c_void;
-    fn SHGetPathFromIDListA(pidl: *const c_void, pszPath: *mut i8) -> BOOL;
-}
-
-#[link(name = "ole32")]
-unsafe extern "system" {
-    fn CoTaskMemFree(pv: *mut c_void);
-}
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, MAX_PATH, NTSTATUS, SetHandleInformation, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::ReadFile;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Diagnostics::Debug::{
+    CONTEXT, CONTEXT_CONTROL_X86, FlushInstructionCache, GetThreadContext, IMAGE_NT_HEADERS32, IMAGE_SECTION_HEADER,
+    ReadProcessMemory, WriteProcessMemory,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+use windows::Win32::System::Memory::{
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
+    VirtualAllocEx, VirtualFreeEx, VirtualProtectEx,
+};
+use windows::Win32::System::Pipes::CreatePipe;
+use windows::Win32::System::SystemServices::{
+    IMAGE_DOS_HEADER, IMAGE_DOS_SIGNATURE, IMAGE_EXPORT_DIRECTORY, IMAGE_NT_SIGNATURE,
+};
+use windows::Win32::System::Threading::{
+    CREATE_SUSPENDED, CreateProcessW, CreateRemoteThread, GetExitCodeProcess, GetExitCodeThread, INFINITE,
+    PROCESS_BASIC_INFORMATION, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, SuspendThread,
+    TerminateProcess, WaitForSingleObject,
+};
+use windows::Win32::UI::Shell::{BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOA, SHBrowseForFolderA, SHGetPathFromIDListA};
+use windows::core::{PCSTR, PCWSTR, PSTR, PWSTR, s};
 
 fn pick_game_folder() -> Option<String>
 {
     let title = CString::new("Select Settlers 4 Gold folder").unwrap();
-    let mut display_name = [0i8; MAX_PATH];
-    let mut path_buf = [0i8; MAX_PATH];
+    let mut display_name = [0u8; MAX_PATH as usize];
+    let mut path_buf = [0u8; MAX_PATH as usize];
 
     unsafe
     {
-        let mut bi = BROWSEINFOA
-        {
-            hwndOwner: null_mut(),
-            pidlRoot: null_mut(),
-            pszDisplayName: display_name.as_mut_ptr(),
-            lpszTitle: title.as_ptr(),
+        let mut bi = BROWSEINFOA {
+            pszDisplayName: PSTR(display_name.as_mut_ptr()),
+            lpszTitle: PCSTR(title.as_ptr() as *const u8),
             ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-            lpfn: null_mut(),
-            lParam: 0,
-            iImage: 0,
+            ..zeroed()
         };
         let pidl = SHBrowseForFolderA(&mut bi);
         if pidl.is_null()
         {
             return None;
         }
-        let ok = SHGetPathFromIDListA(pidl, path_buf.as_mut_ptr());
-        CoTaskMemFree(pidl);
-        if ok == 0
+        let ok = SHGetPathFromIDListA(pidl, &mut path_buf).as_bool();
+        CoTaskMemFree(Some(pidl as *const c_void));
+        if !ok
         {
             return None;
         }
-        let cstr = std::ffi::CStr::from_ptr(path_buf.as_ptr());
+        let cstr = CStr::from_ptr(path_buf.as_ptr() as *const i8);
         Some(cstr.to_string_lossy().into_owned())
     }
 }
 
 fn is_valid_game_folder(path: &str) -> bool
 {
-    if path.trim().is_empty()
-    {
-        return false;
-    }
-    std::path::Path::new(path).join("Exe").join("S4_Main.exe").is_file()
+    !path.trim().is_empty() && Path::new(path).join("Exe").join("S4_Main.exe").is_file()
 }
 
 enum LauncherEvent
 {
     Log(String),
-    Exited(DWORD),
+    Exited(u32),
 }
 
 fn send_log(sender: &Sender<LauncherEvent>, context: &egui::Context, message: impl Into<String>)
@@ -201,27 +85,18 @@ fn send_log(sender: &Sender<LauncherEvent>, context: &egui::Context, message: im
 
 fn spawn_pipe_reader(read_pipe: HANDLE, sender: Sender<LauncherEvent>, context: egui::Context)
 {
-    let pipe_raw = read_pipe as usize;
+    let pipe_raw = read_pipe.0 as usize;
     std::thread::spawn(move ||
     {
-        let pipe = pipe_raw as HANDLE;
+        let pipe = HANDLE(pipe_raw as *mut c_void);
         let mut buf = [0u8; 4096];
         let mut pending = Vec::<u8>::new();
 
         loop
         {
-            let mut bytes_read: DWORD = 0;
-            let ok = unsafe
-            {
-                ReadFile(
-                    pipe,
-                    buf.as_mut_ptr() as LPVOID,
-                    buf.len() as DWORD,
-                    &mut bytes_read,
-                    null_mut(),
-                )
-            };
-            if ok == 0 || bytes_read == 0
+            let mut bytes_read = 0u32;
+            let ok = unsafe { ReadFile(pipe, Some(&mut buf), Some(&mut bytes_read), None).is_ok() };
+            if !ok || bytes_read == 0
             {
                 break;
             }
@@ -230,17 +105,12 @@ fn spawn_pipe_reader(read_pipe: HANDLE, sender: Sender<LauncherEvent>, context: 
             while let Some(pos) = pending.iter().position(|&b| b == b'\n')
             {
                 let mut line_bytes: Vec<u8> = pending.drain(..=pos).collect();
-                if line_bytes.last() == Some(&b'\n')
-                {
-                    line_bytes.pop();
-                }
-                if line_bytes.last() == Some(&b'\r')
+                while matches!(line_bytes.last(), Some(b'\n' | b'\r'))
                 {
                     line_bytes.pop();
                 }
                 let line = String::from_utf8_lossy(&line_bytes).into_owned();
-                let _ = sender.send(LauncherEvent::Log(line));
-                context.request_repaint();
+                send_log(&sender, &context, line);
             }
         }
 
@@ -251,208 +121,520 @@ fn spawn_pipe_reader(read_pipe: HANDLE, sender: Sender<LauncherEvent>, context: 
                 pending.pop();
             }
             let line = String::from_utf8_lossy(&pending).into_owned();
-            let _ = sender.send(LauncherEvent::Log(line));
-            context.request_repaint();
+            send_log(&sender, &context, line);
         }
 
-        unsafe { CloseHandle(pipe); }
+        unsafe { let _ = CloseHandle(pipe); }
     });
 }
 
-struct LauncherSettings
+struct ChildProcess
 {
-    resolution_width: u32,
-    resolution_height: u32,
-    dx11_presenter: bool,
-    in_game_resolution: bool,
-    center_zoom: bool,
-    skip_intro_trailers: bool,
-    transparent_shadows: bool,
-    transparent_ui: bool
+    info: PROCESS_INFORMATION,
+    terminate_on_drop: bool,
+}
+
+impl Drop for ChildProcess
+{
+    fn drop(&mut self)
+    {
+        unsafe
+        {
+            if self.terminate_on_drop
+            {
+                let _ = TerminateProcess(self.info.hProcess, 1);
+            }
+            let _ = CloseHandle(self.info.hThread);
+            let _ = CloseHandle(self.info.hProcess);
+        }
+    }
+}
+
+struct RemoteAlloc
+{
+    process: HANDLE,
+    ptr: *mut c_void,
+}
+
+impl Drop for RemoteAlloc
+{
+    fn drop(&mut self)
+    {
+        if !self.ptr.is_null()
+        {
+            unsafe { let _ = VirtualFreeEx(self.process, self.ptr, 0, MEM_RELEASE); }
+        }
+    }
+}
+
+fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16>
+{
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn read_pod<T: Copy>(bytes: &[u8], offset: usize) -> Result<T, String>
+{
+    let end = offset.checked_add(size_of::<T>()).ok_or("PE offset overflow")?;
+    let slice = bytes.get(offset..end).ok_or_else(|| format!("PE read out of bounds at {offset:#X}"))?;
+    Ok(unsafe { std::ptr::read_unaligned(slice.as_ptr() as *const T) })
+}
+
+unsafe fn read_remote<T: Copy>(process: HANDLE, addr: usize) -> Result<T, String>
+{
+    let mut val: T = unsafe { zeroed() };
+    unsafe {
+        ReadProcessMemory(process, addr as *const c_void, &mut val as *mut T as *mut c_void, size_of::<T>(), None)
+    }
+    .map_err(|e| format!("ReadProcessMemory({addr:#010X}, {}) failed: {e}", size_of::<T>()))?;
+    Ok(val)
+}
+
+unsafe fn read_remote_cstr(process: HANDLE, addr: usize) -> Result<String, String>
+{
+    let mut out = Vec::new();
+    for i in 0..256
+    {
+        let byte: u8 = unsafe { read_remote(process, addr + i)? };
+        if byte == 0
+        {
+            return String::from_utf8(out).map_err(|e| format!("Invalid UTF-8 export name at {addr:#010X}: {e}"));
+        }
+        out.push(byte);
+    }
+    Err(format!("Unterminated remote string at {addr:#010X}"))
+}
+
+fn rva_to_file_offset(pe: &[u8], rva: u32, sections_off: usize, num_sections: usize) -> Result<usize, String>
+{
+    for i in 0..num_sections
+    {
+        let sec: IMAGE_SECTION_HEADER = read_pod(pe, sections_off + i * size_of::<IMAGE_SECTION_HEADER>())?;
+        let span = unsafe { sec.Misc.VirtualSize }.max(sec.SizeOfRawData);
+        if rva >= sec.VirtualAddress && rva < sec.VirtualAddress.saturating_add(span)
+        {
+            return Ok((sec.PointerToRawData + (rva - sec.VirtualAddress)) as usize);
+        }
+    }
+    Err(format!("PE RVA {rva:#X} outside all sections"))
+}
+
+fn find_pe_export_rva(pe: &[u8], export_name: &str) -> Result<u32, String>
+{
+    let dos: IMAGE_DOS_HEADER = read_pod(pe, 0)?;
+    if dos.e_magic != IMAGE_DOS_SIGNATURE
+    {
+        return Err("Invalid DLL: missing MZ signature".to_string());
+    }
+    let nt: IMAGE_NT_HEADERS32 = read_pod(pe, dos.e_lfanew as usize)?;
+    if nt.Signature != IMAGE_NT_SIGNATURE
+    {
+        return Err("Invalid DLL: missing PE signature".to_string());
+    }
+
+    let exp_dir = nt.OptionalHeader.DataDirectory[0];
+    if exp_dir.VirtualAddress == 0
+    {
+        return Err("DLL has no export directory".to_string());
+    }
+
+    let sections_off = dos.e_lfanew as usize + 24 + nt.FileHeader.SizeOfOptionalHeader as usize;
+    let num_sec = nt.FileHeader.NumberOfSections as usize;
+    let exp_off = rva_to_file_offset(pe, exp_dir.VirtualAddress, sections_off, num_sec)?;
+    let exp: IMAGE_EXPORT_DIRECTORY = read_pod(pe, exp_off)?;
+
+    let funcs_off = rva_to_file_offset(pe, exp.AddressOfFunctions, sections_off, num_sec)?;
+    let names_off = rva_to_file_offset(pe, exp.AddressOfNames, sections_off, num_sec)?;
+    let ords_off = rva_to_file_offset(pe, exp.AddressOfNameOrdinals, sections_off, num_sec)?;
+
+    for i in 0..exp.NumberOfNames as usize
+    {
+        let name_rva: u32 = read_pod(pe, names_off + i * 4)?;
+        let name_off = rva_to_file_offset(pe, name_rva, sections_off, num_sec)?;
+        let end = pe[name_off..].iter().position(|&b| b == 0).ok_or("Unterminated export name")?;
+        if pe[name_off..name_off + end] == *export_name.as_bytes()
+        {
+            let ord: u16 = read_pod(pe, ords_off + i * 2)?;
+            let func_rva: u32 = read_pod(pe, funcs_off + ord as usize * 4)?;
+            if func_rva >= exp_dir.VirtualAddress && func_rva < exp_dir.VirtualAddress.saturating_add(exp_dir.Size)
+            {
+                return Err(format!("Export '{export_name}' is unexpectedly forwarded"));
+            }
+            return Ok(func_rva);
+        }
+    }
+
+    Err(format!("Export '{export_name}' not found in DLL"))
+}
+
+unsafe fn find_remote_image_base_and_oep(process: HANDLE) -> Result<(usize, usize), String>
+{
+    type NtQueryInformationProcessFn =
+        unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> NTSTATUS;
+
+    let ntdll = unsafe { GetModuleHandleA(s!("ntdll.dll")) }.map_err(|e| format!("GetModuleHandleA(ntdll) failed: {e}"))?;
+    let proc_ptr = unsafe { GetProcAddress(ntdll, s!("NtQueryInformationProcess")) }
+        .ok_or("NtQueryInformationProcess not found in ntdll.dll")?;
+    let nt_query: NtQueryInformationProcessFn = unsafe { std::mem::transmute(proc_ptr) };
+
+    let mut pbi: PROCESS_BASIC_INFORMATION = unsafe { zeroed() };
+    let status = unsafe { nt_query(process, 0, &mut pbi as *mut _ as *mut c_void, size_of::<PROCESS_BASIC_INFORMATION>() as u32, std::ptr::null_mut()) };
+    if status.0 < 0 || pbi.PebBaseAddress.is_null()
+    {
+        return Err(format!("NtQueryInformationProcess failed (NTSTATUS={:#010X})", status.0));
+    }
+
+    // 32-bit PEB.ImageBaseAddress is at offset 0x08.
+    let image_base = unsafe { read_remote::<u32>(process, pbi.PebBaseAddress as usize + 0x08)? } as usize;
+    let dos: IMAGE_DOS_HEADER = unsafe { read_remote(process, image_base)? };
+    if dos.e_magic != IMAGE_DOS_SIGNATURE
+    {
+        return Err(format!("Remote image at {image_base:#010X} missing MZ header"));
+    }
+    let nt: IMAGE_NT_HEADERS32 = unsafe { read_remote(process, image_base + dos.e_lfanew as usize)? };
+    if nt.Signature != IMAGE_NT_SIGNATURE
+    {
+        return Err(format!("Remote PE header at {image_base:#010X} invalid"));
+    }
+    let entry_rva = nt.OptionalHeader.AddressOfEntryPoint as usize;
+    if entry_rva == 0
+    {
+        return Err("Remote executable has AddressOfEntryPoint == 0".to_string());
+    }
+    Ok((image_base, image_base + entry_rva))
+}
+
+unsafe fn find_remote_module_base(pid: u32, module_name: &str) -> Result<usize, String>
+{
+    let snapshot = (0..10)
+        .find_map(|_| match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) }
+        {
+            Ok(h) => Some(Ok(h)),
+            Err(e) if e.code().0 as u32 == 0x8007_0018 =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                None
+            }
+            Err(e) => Some(Err(format!("CreateToolhelp32Snapshot failed for pid {pid}: {e}"))),
+        })
+        .unwrap_or_else(|| Err(format!("CreateToolhelp32Snapshot timed out for pid {pid}")))?;
+
+    struct SnapGuard(HANDLE);
+    impl Drop for SnapGuard { fn drop(&mut self) { unsafe { let _ = CloseHandle(self.0); } } }
+    let _guard = SnapGuard(snapshot);
+
+    let mut entry = MODULEENTRY32W { dwSize: size_of::<MODULEENTRY32W>() as u32, ..unsafe { zeroed() } };
+    if unsafe { Module32FirstW(snapshot, &mut entry) }.is_ok()
+    {
+        loop
+        {
+            let len = entry.szModule.iter().position(|&c| c == 0).unwrap_or(entry.szModule.len());
+            if String::from_utf16_lossy(&entry.szModule[..len]).eq_ignore_ascii_case(module_name)
+            {
+                return Ok(entry.modBaseAddr as usize);
+            }
+            if unsafe { Module32NextW(snapshot, &mut entry) }.is_err()
+            {
+                break;
+            }
+        }
+    }
+
+    Err(format!("Module '{module_name}' not loaded in pid {pid}"))
+}
+
+unsafe fn find_remote_export(process: HANDLE, pid: u32, module_base: usize, export_name: &str, depth: u8) -> Result<usize, String>
+{
+    if depth > 2
+    {
+        return Err(format!("Too many export forward hops resolving '{export_name}'"));
+    }
+    let dos: IMAGE_DOS_HEADER = unsafe { read_remote(process, module_base)? };
+    let nt: IMAGE_NT_HEADERS32 = unsafe { read_remote(process, module_base + dos.e_lfanew as usize)? };
+    let exp_dir = nt.OptionalHeader.DataDirectory[0];
+    if dos.e_magic != IMAGE_DOS_SIGNATURE || nt.Signature != IMAGE_NT_SIGNATURE || exp_dir.VirtualAddress == 0
+    {
+        return Err(format!("Invalid remote PE / missing export directory at {module_base:#010X}"));
+    }
+
+    let exp: IMAGE_EXPORT_DIRECTORY = unsafe { read_remote(process, module_base + exp_dir.VirtualAddress as usize)? };
+    let funcs = module_base + exp.AddressOfFunctions as usize;
+    let names = module_base + exp.AddressOfNames as usize;
+    let ords = module_base + exp.AddressOfNameOrdinals as usize;
+
+    for i in 0..exp.NumberOfNames as usize
+    {
+        let name_rva: u32 = unsafe { read_remote(process, names + i * 4)? };
+        if unsafe { read_remote_cstr(process, module_base + name_rva as usize)? } == export_name
+        {
+            let ord: u16 = unsafe { read_remote(process, ords + i * 2)? };
+            let func_rva: u32 = unsafe { read_remote(process, funcs + ord as usize * 4)? };
+            if func_rva >= exp_dir.VirtualAddress && func_rva < exp_dir.VirtualAddress.saturating_add(exp_dir.Size)
+            {
+                let fwd = unsafe { read_remote_cstr(process, module_base + func_rva as usize)? };
+                let (fwd_dll, fwd_sym) = fwd.split_once('.').ok_or_else(|| format!("Invalid export forwarder '{fwd}'"))?;
+                let dll_name = if fwd_dll.to_ascii_lowercase().ends_with(".dll") { fwd_dll.to_string() } else { format!("{fwd_dll}.dll") };
+                let fwd_base = unsafe { find_remote_module_base(pid, &dll_name)? };
+                return unsafe { find_remote_export(process, pid, fwd_base, fwd_sym, depth + 1) };
+            }
+            return Ok(module_base + func_rva as usize);
+        }
+    }
+
+    Err(format!("Export '{export_name}' not found in remote module {module_base:#010X}"))
+}
+
+unsafe fn trap_at_oep_and_restore<F>(process: HANDLE, thread: HANDLE, oep: usize, while_at_oep: F) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let orig_oep: [u8; 2] = unsafe { read_remote(process, oep)? };
+    let mut old_protect = PAGE_PROTECTION_FLAGS(0);
+    unsafe { VirtualProtectEx(process, oep as *const c_void, 2, PAGE_EXECUTE_READWRITE, &mut old_protect) }
+        .map_err(|e| format!("VirtualProtectEx(OEP RWX) failed: {e}"))?;
+
+    let trap: [u8; 2] = [0xEB, 0xFE];
+    unsafe { WriteProcessMemory(process, oep as *const c_void, trap.as_ptr() as *const c_void, 2, None) }
+        .map_err(|e| format!("WriteProcessMemory(OEP trap) failed: {e}"))?;
+    let _ = unsafe { FlushInstructionCache(process, Some(oep as *const c_void), 2) };
+
+    if unsafe { ResumeThread(thread) } == u32::MAX
+    {
+        return Err(format!("ResumeThread failed starting OEP trap: {}", std::io::Error::last_os_error()));
+    }
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop
+    {
+        if unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0
+        {
+            let mut exit_code = 0u32;
+            let _ = unsafe { GetExitCodeProcess(process, &mut exit_code) };
+            return Err(format!("S4_Main.exe exited ({exit_code:#010X}) before reaching OEP {oep:#010X}"));
+        }
+        if unsafe { SuspendThread(thread) } == u32::MAX
+        {
+            return Err(format!("SuspendThread failed: {}", std::io::Error::last_os_error()));
+        }
+
+        let mut ctx = CONTEXT { ContextFlags: CONTEXT_CONTROL_X86, ..unsafe { zeroed() } };
+        if let Err(e) = unsafe { GetThreadContext(thread, &mut ctx) }
+        {
+            unsafe { ResumeThread(thread) };
+            return Err(format!("GetThreadContext failed: {e}"));
+        }
+        if ctx.Eip == oep as u32
+        {
+            break;
+        }
+        unsafe { ResumeThread(thread) };
+        if std::time::Instant::now() >= deadline
+        {
+            return Err(format!("Timed out waiting for OEP {oep:#010X} (last EIP={:#010X})", ctx.Eip));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    // Restore original OEP bytes immediately while the main thread is parked cleanly at OEP.
+    unsafe { WriteProcessMemory(process, oep as *const c_void, orig_oep.as_ptr() as *const c_void, 2, None) }
+        .map_err(|e| format!("WriteProcessMemory(restore OEP) failed: {e}"))?;
+    let mut dummy = PAGE_PROTECTION_FLAGS(0);
+    let _ = unsafe { VirtualProtectEx(process, oep as *const c_void, 2, old_protect, &mut dummy) };
+    let _ = unsafe { FlushInstructionCache(process, Some(oep as *const c_void), 2) };
+
+    while_at_oep()
+}
+
+unsafe fn run_remote_thread(process: HANDLE, start_addr: usize, param: *mut c_void, label: &str) -> Result<u32, String>
+{
+    type ThreadStart = unsafe extern "system" fn(*mut c_void) -> u32;
+    let start_fn: ThreadStart = unsafe { std::mem::transmute(start_addr) };
+    let thread = unsafe { CreateRemoteThread(process, None, 0, Some(start_fn), Some(param), 0, None) }
+        .map_err(|e| format!("CreateRemoteThread({label}) failed: {e}"))?;
+
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard { fn drop(&mut self) { unsafe { let _ = CloseHandle(self.0); } } }
+    let _guard = HandleGuard(thread);
+
+    unsafe { WaitForSingleObject(thread, INFINITE) };
+    let mut exit_code = 0u32;
+    unsafe { GetExitCodeThread(thread, &mut exit_code) }
+        .map_err(|e| format!("GetExitCodeThread({label}) failed: {e}"))?;
+    Ok(exit_code)
+}
+
+fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>, context: &egui::Context) -> Result<u32, String>
+{
+    let mut current_path = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    current_path.pop();
+    let dll_path_buf = current_path.join("s4_mod.dll");
+    let exe_path = Path::new(&settings.directory).join("Exe").join("S4_Main.exe");
+
+    send_log(queue_sender, context, format!("[LAUNCHER] Game dir: {}", settings.directory));
+    send_log(queue_sender, context, format!("[LAUNCHER] Target DLL: {}", dll_path_buf.display()));
+    send_log(queue_sender, context, format!("[LAUNCHER] Target EXE: {}", exe_path.display()));
+    send_log(
+        queue_sender,
+        context,
+        format!(
+            "[LAUNCHER] Settings: res={}x{}, dx11={}, in_game_hd={}, center_zoom={}, skip_trailers={}, shadows={}, ui={}",
+            settings.resolution_width,
+            settings.resolution_height,
+            settings.dx11_presenter,
+            settings.in_game_resolution,
+            settings.center_zoom,
+            settings.skip_intro_trailers,
+            settings.transparent_shadows,
+            settings.transparent_ui
+        ),
+    );
+
+    if !dll_path_buf.is_file()
+    {
+        return Err(format!("Payload DLL not found on disk: {}", dll_path_buf.display()));
+    }
+    let dll_bytes = std::fs::read(&dll_path_buf).map_err(|e| format!("Failed reading '{}': {e}", dll_path_buf.display()))?;
+    let init_mod_rva = find_pe_export_rva(&dll_bytes, "init_mod")?;
+
+    let exe_dir = Path::new(&settings.directory).join("Exe");
+    for required in ["S4_Main.exe", "GfxEngine.dll", "GuiEngine2.dll"]
+    {
+        let p = exe_dir.join(required);
+        if !p.is_file()
+        {
+            return Err(format!("Required game file missing: {}", p.display()));
+        }
+    }
+
+    unsafe
+    {
+        let mut read_pipe = HANDLE::default();
+        let mut write_pipe = HANDLE::default();
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: true.into(),
+        };
+        CreatePipe(&mut read_pipe, &mut write_pipe, Some(&sa), 0).map_err(|e| format!("CreatePipe failed: {e}"))?;
+        if let Err(e) = SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+        {
+            let _ = CloseHandle(read_pipe);
+            let _ = CloseHandle(write_pipe);
+            return Err(format!("SetHandleInformation failed: {e}"));
+        }
+        // Only write_pipe should be inherited by the child process.
+        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT.0, windows::Win32::Foundation::HANDLE_FLAGS(0))
+            .map_err(|e| format!("SetHandleInformation(read_pipe) failed: {e}"))?;
+
+        std::env::set_var("S4_RES_W", settings.resolution_width.to_string());
+        std::env::set_var("S4_RES_H", settings.resolution_height.to_string());
+        std::env::set_var("S4_DX11_PRESENTER", settings.dx11_presenter.to_string());
+        std::env::set_var("S4_IN_GAME_RESOLUTION", settings.in_game_resolution.to_string());
+        std::env::set_var("S4_CENTER_ZOOM", settings.center_zoom.to_string());
+        std::env::set_var("S4_SKIP_TRAILERS", settings.skip_intro_trailers.to_string());
+        std::env::set_var("S4_TRANSPARENT_SHADOWS", settings.transparent_shadows.to_string());
+        std::env::set_var("S4_TRANSPARENT_UI", settings.transparent_ui.to_string());
+
+        let exe_wide = to_wide_null(exe_path.as_os_str());
+        let dir_wide = to_wide_null(Path::new(&settings.directory).as_os_str());
+        let mut startup_info = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdOutput: write_pipe,
+            hStdError: write_pipe,
+            ..zeroed()
+        };
+        let mut process_info = PROCESS_INFORMATION::default();
+        let create_res = CreateProcessW(
+            PCWSTR(exe_wide.as_ptr()),
+            Some(PWSTR::null()),
+            None,
+            None,
+            true,
+            CREATE_SUSPENDED,
+            None,
+            PCWSTR(dir_wide.as_ptr()),
+            &mut startup_info,
+            &mut process_info,
+        );
+        let _ = CloseHandle(write_pipe);
+        if let Err(e) = create_res
+        {
+            let _ = CloseHandle(read_pipe);
+            return Err(format!("CreateProcessW failed for {}: {e}", exe_path.display()));
+        }
+
+        let mut child = ChildProcess { info: process_info, terminate_on_drop: true };
+        spawn_pipe_reader(read_pipe, queue_sender.clone(), context.clone());
+        send_log(queue_sender, context, format!("[LAUNCHER] Started suspended, pid: {}", child.info.dwProcessId));
+
+        let (image_base, oep) = find_remote_image_base_and_oep(child.info.hProcess)?;
+        send_log(queue_sender, context, format!("[LAUNCHER] Remote S4_Main base={image_base:#010X}, OEP={oep:#010X}"));
+
+        trap_at_oep_and_restore(child.info.hProcess, child.info.hThread, oep, ||
+        {
+            send_log(queue_sender, context, "[LAUNCHER] Target reached OEP; OS loader initialized and OEP restored");
+
+            let k32_base = find_remote_module_base(child.info.dwProcessId, "kernel32.dll")?;
+            let load_lib_w = find_remote_export(child.info.hProcess, child.info.dwProcessId, k32_base, "LoadLibraryW", 0)?;
+            send_log(queue_sender, context, format!("[LAUNCHER] Remote kernel32={k32_base:#010X}, LoadLibraryW={load_lib_w:#010X}"));
+
+            let dll_wide = to_wide_null(dll_path_buf.as_os_str());
+            let dll_bytes_len = dll_wide.len() * 2;
+            let remote_buf = RemoteAlloc {
+                process: child.info.hProcess,
+                ptr: VirtualAllocEx(child.info.hProcess, None, dll_bytes_len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE),
+            };
+            if remote_buf.ptr.is_null()
+            {
+                return Err(format!("VirtualAllocEx failed: {}", std::io::Error::last_os_error()));
+            }
+            WriteProcessMemory(child.info.hProcess, remote_buf.ptr, dll_wide.as_ptr() as *const c_void, dll_bytes_len, None)
+                .map_err(|e| format!("WriteProcessMemory(DLL path) failed: {e}"))?;
+
+            let remote_dll_base = run_remote_thread(child.info.hProcess, load_lib_w, remote_buf.ptr, "LoadLibraryW")?;
+            if remote_dll_base == 0
+            {
+                return Err("LoadLibraryW returned 0 (s4_mod.dll or a dependent runtime DLL could not be loaded)".to_string());
+            }
+            send_log(queue_sender, context, format!("[LAUNCHER] s4_mod.dll loaded at {remote_dll_base:#010X}"));
+
+            let remote_init_mod = remote_dll_base as usize + init_mod_rva as usize;
+            let init_ok = run_remote_thread(child.info.hProcess, remote_init_mod, std::ptr::null_mut(), "init_mod")?;
+            if init_ok == 0
+            {
+                return Err("init_mod returned 0 (hook initialization failed)".to_string());
+            }
+            Ok(())
+        })?;
+
+        send_log(queue_sender, context, "[LAUNCHER] init_mod completed; resuming S4_Main.exe from OEP...");
+        if ResumeThread(child.info.hThread) == u32::MAX
+        {
+            return Err(format!("ResumeThread failed: {}", std::io::Error::last_os_error()));
+        }
+        child.terminate_on_drop = false;
+
+        WaitForSingleObject(child.info.hProcess, INFINITE);
+        let mut exit_code = 0u32;
+        let _ = GetExitCodeProcess(child.info.hProcess, &mut exit_code);
+        Ok(exit_code)
+    }
 }
 
 fn launch_game(launcher_settings: LauncherSettings, queue_sender: Sender<LauncherEvent>, context: egui::Context)
 {
-    let mut current_path = std::env::current_exe().unwrap();
-    current_path.pop();
-
-    let dll_path_buf = current_path.join("s4_mod.dll");
-    let dll_str = dll_path_buf.to_str().unwrap();
-    let dll_cstr = CString::new(dll_str).unwrap();
-
-    let exe_path_buf = current_path.join("Exe\\S4_Main.exe");
-    let exe_str = exe_path_buf.to_str().unwrap();
-    let exe_cstr = CString::new(exe_str).unwrap();
-
-    send_log(&queue_sender, &context, format!("[LAUNCHER] Target DLL: {dll_str}"));
-    send_log(&queue_sender, &context, format!("[LAUNCHER] Target EXE: {exe_str}"));
-
-    unsafe
+    let exit_code = match run_launch(&launcher_settings, &queue_sender, &context)
     {
-        let mut sa = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as DWORD,
-            lpSecurityDescriptor: null_mut(),
-            bInheritHandle: 1,
-        };
-        let mut read_pipe: HANDLE = null_mut();
-        let mut write_pipe: HANDLE = null_mut();
-        if CreatePipe(&mut read_pipe, &mut write_pipe, &mut sa, 0) == 0
+        Ok(code) => code,
+        Err(err) =>
         {
-            send_log(&queue_sender, &context, "[ERROR] CreatePipe failed!");
-            let _ = queue_sender.send(LauncherEvent::Exited(1));
-            context.request_repaint();
-            return;
+            send_log(&queue_sender, &context, format!("[ERROR] {err}"));
+            1
         }
-        // Only the child should inherit write_pipe, so keep read_pipe non inheritable.
-        SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
-
-        // Set all the data
-        std::env::set_var("S4_RES_W", launcher_settings.resolution_width.to_string());
-        std::env::set_var("S4_RES_H", launcher_settings.resolution_height.to_string());
-        std::env::set_var("S4_DX11_PRESENTER", launcher_settings.dx11_presenter.to_string());
-        std::env::set_var("S4_IN_GAME_RESOLUTION", launcher_settings.in_game_resolution.to_string());
-        std::env::set_var("S4_CENTER_ZOOM", launcher_settings.center_zoom.to_string());
-        std::env::set_var("S4_SKIP_TRAILERS", launcher_settings.skip_intro_trailers.to_string());
-        std::env::set_var("S4_TRANSPARENT_SHADOWS", launcher_settings.transparent_shadows.to_string());
-        std::env::set_var("S4_TRANSPARENT_UI", launcher_settings.transparent_ui.to_string());
-
-        let mut startup_info: STARTUPINFOA = zeroed();
-        startup_info.cb = std::mem::size_of::<STARTUPINFOA>() as DWORD;
-        startup_info.dwFlags = STARTF_USESTDHANDLES;
-        startup_info.hStdOutput = write_pipe;
-        startup_info.hStdError = write_pipe;
-        let mut process_info: PROCESS_INFORMATION = zeroed();
-
-        // start in suspended state with inherited stdout/stderr pipe
-        let mut success = CreateProcessA(
-            exe_cstr.as_ptr(),
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            1,
-            CREATE_SUSPENDED,
-            null_mut(),
-            null_mut(),
-            &mut startup_info,
-            &mut process_info
-        );
-
-        // Close our copy of write_pipe immediately so read_pipe sees EOF when the game exits.
-        CloseHandle(write_pipe);
-
-        if success == 0
-        {
-            CloseHandle(read_pipe);
-            send_log(&queue_sender, &context, format!("[ERROR] Failed to start EXE: {exe_str}"));
-            let _ = queue_sender.send(LauncherEvent::Exited(1));
-            context.request_repaint();
-            return;
-        }
-
-        spawn_pipe_reader(read_pipe, queue_sender.clone(), context.clone());
-        send_log(&queue_sender, &context, format!("[LAUNCHER] Started suspended, pid: {}", process_info.dwProcessId));
-
-        let dll_path_bytes = dll_cstr.as_bytes_with_nul();
-        let remote_dll_path_buffer = VirtualAllocEx(
-            process_info.hProcess,
-            null_mut(),
-            dll_path_bytes.len(),
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-        );
-
-        if remote_dll_path_buffer.is_null()
-        {
-            println!("Virtual alloc failed!");
-            TerminateProcess(process_info.hProcess, 1);
-            return;
-        }
-
-        let mut bytes_written = 0;
-        success = WriteProcessMemory(
-            process_info.hProcess,
-            remote_dll_path_buffer,
-            dll_path_bytes.as_ptr() as *const c_void,
-            dll_path_bytes.len(),
-            &mut bytes_written
-        );
-
-        if success == 0
-        {
-            println!("WriteProcessMemory failed!");
-            TerminateProcess(process_info.hProcess, 1);
-            return;
-        }
-
-        // Locate LoadLibraryA in kernel32.dll
-        // NOTE: this looks for LoadLibraryA inside the LAUNCHER executable, but windows uses the same
-        // system dll address mappings for all executables(I think?) so this will work anyway, settlers have no ASLR
-        // so this should be safe. LoadLibraryA should have the same address in both target and launcher
-        // but it's still a todo to find the address of LoadLibraryA inside the S4_Main.exe instead
-        // TODO: DEFINITELY fix this before the release because I have no fucking clue how stable this is
-        let k32_name = CString::new("kernel32.dll").unwrap();
-        let k32 = GetModuleHandleA(k32_name.as_ptr());
-        let load_lib_name = CString::new("LoadLibraryA").unwrap();
-        let load_lib_addr = GetProcAddress(k32, load_lib_name.as_ptr());
-
-        let remote_thread = CreateRemoteThread(
-            process_info.hProcess,
-            std::ptr::null_mut(),
-            0,
-            load_lib_addr,
-            remote_dll_path_buffer,
-            0,
-            std::ptr::null_mut(),
-        );
-
-        if !remote_thread.is_null()
-        {
-            // This can technically deadlock... I think. DllMain shouldn't call any windows api functions
-            // listed here: https://learn.microsoft.com/en-us/windows/win32/Dlls/dynamic-link-library-best-practices
-            // otherwise this will just freeze, but I think hooking should be more or less safe
-            // POTENTIAL TODO? : Don't initialize hooks from DllMain. Fuck knows how else
-            WaitForSingleObject(remote_thread, INFINITE);
-            let mut load_result = 0;
-            GetExitCodeThread(remote_thread, &mut load_result);
-            CloseHandle(remote_thread);
-            if load_result != 0
-            {
-                send_log(&queue_sender, &context, "[LAUNCHER] Hooks successfuly installed!");
-            }
-            else
-            {
-                send_log(&queue_sender, &context, "[LAUNCHER] Loading the DLL failed! Hooks not installed");
-                TerminateProcess(process_info.hProcess, 1);
-                CloseHandle(process_info.hThread);
-                CloseHandle(process_info.hProcess);
-                let mut exit_code: DWORD = 0;
-                GetExitCodeProcess(process_info.hProcess, &mut exit_code);
-                let _ = queue_sender.send(LauncherEvent::Exited(exit_code));
-                return;
-            }
-        }
-        else
-        {
-            send_log(&queue_sender, &context, "[ERROR] Failed to start remote thread inside target app!");
-            TerminateProcess(process_info.hProcess, 1);
-            CloseHandle(process_info.hThread);
-            CloseHandle(process_info.hProcess);
-            let _ = queue_sender.send(LauncherEvent::Exited(1));
-            context.request_repaint();
-            return;
-        }
-        
-        send_log(&queue_sender, &context, "[LAUNCHER] DLL injected, resuming main thread...");
-        ResumeThread(process_info.hThread);
-
-        WaitForSingleObject(process_info.hProcess, INFINITE);
-        let mut exit_code: DWORD = 0;
-        GetExitCodeProcess(process_info.hProcess, &mut exit_code);
-        CloseHandle(process_info.hThread);
-        CloseHandle(process_info.hProcess);
-        let _ = queue_sender.send(LauncherEvent::Exited(exit_code));
-        context.request_repaint();
-    }
+    };
+    let _ = queue_sender.send(LauncherEvent::Exited(exit_code));
+    context.request_repaint();
 }
 
 #[derive(PartialEq)]
@@ -468,22 +650,48 @@ enum WindowMode
     Auto
 }
 
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct LauncherSettings
+{
+    resolution_width: u32,
+    resolution_height: u32,
+    dx11_presenter: bool,
+    in_game_resolution: bool,
+    center_zoom: bool,
+    skip_intro_trailers: bool,
+    transparent_shadows: bool,
+    transparent_ui: bool,
+    directory: String
+}
+
+impl Default for LauncherSettings
+{
+    fn default() -> Self
+    {
+        Self
+        {
+            resolution_width: 1920,
+            resolution_height: 1080,
+            dx11_presenter: true,
+            in_game_resolution: true,
+            center_zoom: true,
+            skip_intro_trailers: true,
+            transparent_shadows: true,
+            transparent_ui: true,
+            directory: String::new()
+        }
+    }
+}
+
 struct LauncherGui
 {
     game_running: bool,
-    game_path: String,
     tab: Tab,
     resolution_index: usize,
-    resolution_x: u32,
-    resolution_y: u32,
     window_mode: WindowMode,
-    // Patch toggles
-    skip_trailers: bool,
-    center_zoom: bool,
-    dx11_wrapper: bool,
-    in_game_resolution: bool,
-    transparent_shadows: bool,
-    transparent_ui: bool,
+    launcher_settings: LauncherSettings,
     patch_filter: String,
     logs: Vec<String>,
     log_receiver: Option<Receiver<LauncherEvent>>,
@@ -499,30 +707,40 @@ impl LauncherGui
         creation_context.egui_ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
         creation_context.egui_ctx.set_visuals_of(egui::Theme::Light, visuals);
 
-        let initial_path = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|dir| dir.to_string_lossy().into_owned()))
-            .filter(|dir| is_valid_game_folder(dir))
-            .unwrap_or_default();
+        let mut current_path = std::env::current_exe().unwrap();
+        current_path.pop();
+        let config_path = current_path.join("GoldVein.conf");
+        let launcher_settings = match std::fs::read_to_string(config_path)
+        {
+            Ok(contents) =>
+            {
+                serde_json::from_str(&contents).unwrap_or_default()
+            }
+            Err(_) =>
+            {
+                LauncherSettings::default()
+            }
+        };
 
         Self {
             game_running: false,
-            game_path: initial_path,
             tab: Tab::Patches,
             resolution_index: 1,
-            resolution_x: 1920,
-            resolution_y: 1080,
             window_mode: WindowMode::Auto,
-            skip_trailers: true,
-            center_zoom: true,
-            dx11_wrapper: true,
-            in_game_resolution: true,
-            transparent_shadows: true,
-            transparent_ui: true,
+            launcher_settings,
             patch_filter: String::new(),
             logs: vec![String::from("Console Started")],
             log_receiver: None
         }
+    }
+
+    fn save_config(&self)
+    {
+        let json = serde_json::to_string_pretty(&self.launcher_settings).expect("Failed to serialize launcher settings");
+        let mut current_path = std::env::current_exe().unwrap();
+        current_path.pop();
+        let config_path = current_path.join("GoldVein.conf");
+        std::fs::write(config_path, json).expect("Failed to write launcher settings file");
     }
 
     fn draw_top_panel(&mut self, ui: &mut egui::Ui)
@@ -564,7 +782,7 @@ impl LauncherGui
         egui::Panel::bottom("footer").show(ui, |ui|
         {
             ui.add_space(4.0);
-            let valid_path = is_valid_game_folder(&self.game_path);
+            let valid_path = is_valid_game_folder(&self.launcher_settings.directory);
 
             ui.horizontal(|ui|
             {
@@ -573,7 +791,7 @@ impl LauncherGui
                 let text_w = (ui.available_width() - browse_w - ui.spacing().item_spacing.x).max(80.0);
                 ui.add_enabled(
                     !self.game_running,
-                    egui::TextEdit::singleline(&mut self.game_path)
+                    egui::TextEdit::singleline(&mut self.launcher_settings.directory)
                         .desired_width(text_w)
                         .hint_text("Select Settlers 4 Gold folder..."),
                 );
@@ -581,14 +799,14 @@ impl LauncherGui
                 {
                     if let Some(picked) = pick_game_folder()
                     {
-                        self.game_path = picked;
+                        self.launcher_settings.directory = picked;
                     }
                 }
             });
 
             ui.vertical_centered(|ui|
             {
-                if self.game_path.trim().is_empty()
+                if self.launcher_settings.directory.trim().is_empty()
                 {
                     ui.label(egui::RichText::new("Select the Settlers 4 Gold root folder (contains Exe\\S4_Main.exe)").small().weak());
                 }
@@ -630,7 +848,7 @@ impl LauncherGui
 
                 if ui.add_enabled(!self.game_running, reset_btn).clicked()
                 {
-
+                    self.launcher_settings = LauncherSettings::default();
                 }
     
                 if ui.add_enabled(!self.game_running && valid_path, launch_btn).clicked()
@@ -640,16 +858,7 @@ impl LauncherGui
                     self.game_running = true;
                     self.tab = Tab::Console;
                     let ctx = ui.ctx().clone();
-                    let settings = LauncherSettings {
-                        resolution_height: self.resolution_y,
-                        resolution_width: self.resolution_x,
-                        dx11_presenter: self.dx11_wrapper,
-                        in_game_resolution: self.in_game_resolution,
-                        center_zoom: self.center_zoom,
-                        skip_intro_trailers: self.skip_trailers,
-                        transparent_shadows: self.transparent_shadows,
-                        transparent_ui: self.transparent_ui
-                    };
+                    let settings = self.launcher_settings.clone();
                     std::thread::spawn(move || launch_game(settings, sender, ctx));
                 }
             });
@@ -691,15 +900,15 @@ impl LauncherGui
                         ui.horizontal(|ui|
                         {
                             ui.label("Custom:");
-                            ui.add(egui::DragValue::new(&mut self.resolution_x).range(640..=7680).suffix(" px"));
+                            ui.add(egui::DragValue::new(&mut self.launcher_settings.resolution_width).range(640..=7680).suffix(" px"));
                             ui.label("×");
-                            ui.add(egui::DragValue::new(&mut self.resolution_y).range(480..=4320).suffix(" px"));
+                            ui.add(egui::DragValue::new(&mut self.launcher_settings.resolution_height).range(480..=4320).suffix(" px"));
                         });
                     }
                     else
                     {
-                        self.resolution_x = resolutions[self.resolution_index].1;
-                        self.resolution_y = resolutions[self.resolution_index].2;
+                        self.launcher_settings.resolution_width = resolutions[self.resolution_index].1;
+                        self.launcher_settings.resolution_height = resolutions[self.resolution_index].2;
                     }
 
                     ui.add_space(6.0);
@@ -732,7 +941,7 @@ impl LauncherGui
                             ui,
                             "DX11 Present Wrapper",
                             "Hooks DirectDraw and presents via D3D11",
-                            &mut self.dx11_wrapper,
+                            &mut self.launcher_settings.dx11_presenter,
                         );
                     }
                     if matches("In Game Resolution")
@@ -741,7 +950,7 @@ impl LauncherGui
                             ui,
                             "In Game Resolution",
                             "Modifies resolution in game",
-                            &mut self.in_game_resolution
+                            &mut self.launcher_settings.in_game_resolution
                         );
                     }
                     if matches("Center Zoom Fix")
@@ -750,7 +959,7 @@ impl LauncherGui
                             ui,
                             "Center Zoom Fix",
                             "Makes zoom centered on screen",
-                            &mut self.center_zoom
+                            &mut self.launcher_settings.center_zoom
                         );
                     }
                     if matches("Skip Intro Trailers")
@@ -759,7 +968,7 @@ impl LauncherGui
                             ui,
                             "Skip Intro Trailers",
                             "Disables into trailers",
-                            &mut self.skip_trailers
+                            &mut self.launcher_settings.skip_intro_trailers
                         );
                     }
                     if matches("Transparent shadows")
@@ -768,7 +977,7 @@ impl LauncherGui
                             ui,
                             "Transparent shadows",
                             "Enables shadow transparency instead of dithering",
-                            &mut self.transparent_shadows
+                            &mut self.launcher_settings.transparent_shadows
                         );
                     }
                     if matches("Transparent UI")
@@ -777,7 +986,7 @@ impl LauncherGui
                             ui,
                             "Transparent UI",
                             "Enables UI transparency instead of dithering",
-                            &mut self.transparent_ui
+                            &mut self.launcher_settings.transparent_ui
                         );
                     }
                 });
@@ -811,9 +1020,8 @@ impl LauncherGui
         ui.add_space(4.0);
         egui::Frame::dark_canvas(ui.style()).show(ui, |ui|
         {
-            egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui|
+            egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui|
             {
-                ui.set_min_width(ui.available_width());
                 for line in &self.logs
                 {
                     ui.label(egui::RichText::new(line).monospace().size(12.0));
@@ -872,9 +1080,14 @@ impl eframe::App for LauncherGui
             self.logs.push(format!("[LAUNCHER] S4_Main.exe exited with code {code}"));
         }
 
+        let prev_settings = self.launcher_settings.clone();
         self.draw_top_panel(ui);
         self.draw_bottom_panel(ui);
         self.draw_main_panel(ui);
+        if self.launcher_settings != prev_settings
+        {
+            self.save_config();
+        }
     }
 }
 

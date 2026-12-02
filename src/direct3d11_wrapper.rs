@@ -609,10 +609,17 @@ fn enable_dpi_awarness() -> bool
     if let Some(symbol) = unsafe { GetProcAddress(user32_dll, s!("SetProcessDpiAwarenessContext")) }
     {
         let function: SetProcessDpiAwarenessContextFunction = unsafe { std::mem::transmute(symbol) };
-        if unsafe { function(-4) } != 0 || unsafe { function(-3) != 0 }
+        if unsafe { function(-4) } != 0
         {
+            println!("[DPI] Enabled PER_MONITOR_AWARE_V2 (-4)");
             return true;
         }
+        if unsafe { function(-3) != 0 }
+        {
+            println!("[DPI] Enabled PER_MONITOR_AWARE (-3)");
+            return true;
+        }
+        println!("[DPI] SetProcessDpiAwarenessContext(-4/-3) returned 0 (already set or overridden)");
     }
 
     // Windows Vista/7/8 fallback
@@ -622,6 +629,7 @@ fn enable_dpi_awarness() -> bool
         let function: SetProcessDPIAwareFunction = unsafe { std::mem::transmute(symbol) };
         if unsafe { function() } != 0
         {
+            println!("[DPI] Enabled legacy SetProcessDPIAware()");
             return true;
         }
     }
@@ -764,6 +772,7 @@ unsafe extern "cdecl" fn show_frame_hook(registers: *mut Registers, _original_ad
                 IS_INTERNAL_WINDOW_CHANGE.store(false, Ordering::SeqCst);
                 if fullscreen_enabled && !ok
                 {
+                    println!("[Direct3D11] SetFullscreenState(true) failed, falling back to Borderless");
                     ACTIVE_DISPLAY_MODE.store(DisplayMode::Borderless as usize, Ordering::Relaxed);
                 }
                 PENDING_SWAP_CHAIN_RESIZE.store(true, Ordering::Release);
@@ -824,6 +833,7 @@ unsafe extern "cdecl" fn show_frame_hook(registers: *mut Registers, _original_ad
             }
             if !presented
             {
+                println!("[Direct3D11] Frame presentation failed; dropping presenter so next frame will attempt recovery");
                 *guard = None;
             }
         }
@@ -842,40 +852,40 @@ unsafe extern "cdecl" fn show_frame_hook(registers: *mut Registers, _original_ad
 // the game tries to blit it's RAM direct draw surface onto the primary surface, this blit is intercepted in another hook switching the
 // primary surface for our DX11 surface. We own that surface and the window fully which means we can run windowed mode and stretch that
 // buffer however the fuck we want during that intercepted blit giving us full control over what gets presented on screen.
-fn disable_compatibility_checks(main_base: usize, gfx_base: usize) -> bool
+fn disable_compatibility_checks(main_base: usize, gfx_base: usize) -> Result<(), Box<dyn std::error::Error>>
 {
     // Game loads fullscreen flag into bl, so just set bl to 0 which means windowed. This way it will skip the SetDisplayMode and
     // return DDSCL_NORMAL window mode
     let set_windowed_flag_bytes = [0x30u8, 0xDB, 0x90, 0x90, 0x90, 0x90, 0x90]; // xor bl, bl + nops
-    let mut success = write_text_section(gfx_base + GFX_PROBE_HARDWARE_CAPABILITIES_FULLSCREEN_LOAD, &set_windowed_flag_bytes);
-    success &= write_text_section(gfx_base + GFX_PROBE_SOFTWARE_CAPABILITIES_FULLSCREEN_LOAD, &set_windowed_flag_bytes);
+    write_text_section(gfx_base + GFX_PROBE_HARDWARE_CAPABILITIES_FULLSCREEN_LOAD, &set_windowed_flag_bytes, Some(&[0x8A, 0x9C, 0x24, 0xA0, 0x02, 0x00, 0x00]))?;
+    write_text_section(gfx_base + GFX_PROBE_SOFTWARE_CAPABILITIES_FULLSCREEN_LOAD, &set_windowed_flag_bytes, Some(&[0x8A, 0x9C, 0x24, 0xA0, 0x01, 0x00, 0x00]))?;
 
     // Game tries to allocate the direct draw 16 bit surface in VRAM, which will often fail on modern systems because they use 32 bit
     // so change that surface to be allocated in RAM instead of VRAM. DDSCAPS_VIDEOMEMORY (0x4000) into DDSCAPS_SYSTEMMEMORY (0x0800)
-    success &= write_text_section(gfx_base + GFX_SURFACE_A_CREATE_MEMORY_POOL_IMMEDIATE, &[0x08]);
+    write_text_section(gfx_base + GFX_SURFACE_A_CREATE_MEMORY_POOL_IMMEDIATE, &[0x08], Some(&[0x40]))?;
 
     // Game calls IDirectDraw7::SetCooperativeLevel with flags 0x11 (DDSCL_FULLSCREEN | DDSCL_EXCLUSIVE | DDSCL_ALLOWREBOOT)
     // which tries to take exclusive ownership of the entire display, so change that to 0x08 (DDSCL_NORMAL) so it doesn't mess up the screen
-    success &= write_text_section(gfx_base + GFX_INITIALIZE_SOFTWARE_COOPERATIVE_LEVEL_IMMEDIATE, &[0x08]);
+    write_text_section(gfx_base + GFX_INITIALIZE_SOFTWARE_COOPERATIVE_LEVEL_IMMEDIATE, &[0x08], Some(&[0x11]))?;
 
     // Game calls IDirectDraw7::SetDisplayMode with it's own refresh rate and bpp, so just skip it, don't set that stuff
     // since the game is no longer exclusively owning the entire display
-    success &= write_text_section(gfx_base + GFX_INITIALIZE_SOFTWARE_SKIP_SET_DISPLAY_MODE_JUMP, &[0xEB, 0x53]);
+    write_text_section(gfx_base + GFX_INITIALIZE_SOFTWARE_SKIP_SET_DISPLAY_MODE_JUMP, &[0xEB, 0x53], Some(&[0x74, 0x53]))?;
 
     // After creating its surface the game calls clear on the primary surface (which is our display). That's okay in the original
     // since the game set DDSCL_EXCLUSIVE, but here it's just a window so it would clear the entire desktop screen. Just skip that
-    success &= write_text_section(gfx_base + GFX_INITIALIZE_SOFTWARE_SKIP_CLEAR_PRIMARY_JUMP, &[0xEB, 0x0A]);
+    write_text_section(gfx_base + GFX_INITIALIZE_SOFTWARE_SKIP_CLEAR_PRIMARY_JUMP, &[0xEB, 0x0A], Some(&[0x74, 0x0A]))?;
 
     // Game checks whether the primary surface (display) is 16 bit, which is always false on modern displays which are 32 bit.
     // If that check fails the game aborts with "Primary surface is not 16 bpp", so just skip that check
-    success &= write_text_section(gfx_base + GFX_INITIALIZE_SOFTWARE_SKIP_16BIT_CHECK_JUMP, &[0xEB, 0x19]);
+    write_text_section(gfx_base + GFX_INITIALIZE_SOFTWARE_SKIP_16BIT_CHECK_JUMP, &[0xEB, 0x19], Some(&[0x74, 0x19]))?;
     
     // When the game rebuilds the GFX engine it tries to restore the display mode to fullscreen. So also skip that
-    success &= write_text_section(gfx_base + GFX_DESTROY_BACKEND_SKIP_RESTORE_DISPLAY_MODE_JUMP, &[0xEB, 0x2B]);
+    write_text_section(gfx_base + GFX_DESTROY_BACKEND_SKIP_RESTORE_DISPLAY_MODE_JUMP, &[0xEB, 0x2B], Some(&[0x74, 0x2B]))?;
 
     // When the game loses focus on the display, it calls ShowWindow(hwnd, SW_MINIMIZE), but since it may not be fullscreen
     // don't minimize the game on focus loss, just skip that call
-    success &= write_text_section(main_base + S4_MAIN_EVENT22_SKIP_MINIMIZE_JUMP, &[0xEB, 0x0F]);
+    write_text_section(main_base + S4_MAIN_EVENT22_SKIP_MINIMIZE_JUMP, &[0xEB, 0x0F], Some(&[0x74, 0x0F]))?;
 
     // Gfx_NormalizeAndLogRenderConfiguration reads and sets parameters of the renderer, we care about ForceBlit
     // which dictates whether to draw directly to the primary surface and flip it or write to an offscreen one and then blit it
@@ -885,45 +895,41 @@ fn disable_compatibility_checks(main_base: usize, gfx_base: usize) -> bool
     // because there's no support for hardware renderer for now and there prolly won't be in the future. DX7 was deprecated ages ago
     // and I do not know how to get this shit running on win11. I think it's faster to run software than wrap this shit around with
     // dgVoodoo or something. If perf ever becomes a problem I'll see to that :p
-    success &= install_return_hook(
+    install_return_hook(
         gfx_base + GFX_NORMALIZE_AND_LOG_RENDER_CONFIGURATION_FUNCTION,
         renderer_configuration_hook,
         0,
         &RENDER_CONFIGURATION_HOOK
-    );
+    )?;
 
     // Game checks which resolution is possible, on non matching resolutions it returns 0. But non matching resolution
     // also includes incorrect pixel bit depth, which on modern desktops is 32 while the game wants 16. This makes every
     // resolution technically impossible unless the game calls IDirectDraw7::SetDisplayMode setting the bit depth of the surface to 16,
     // but we just disabled that call, so this hook just makes sure that all resolutions return 1 (possible).
-    success &= install_return_hook_with_stack_cleanup(
+    install_return_hook_with_stack_cleanup(
         gfx_base + GFX_IS_RESOLUTION_POSSIBLE_FUNCTION,
         8,
         is_resolution_possible_hook,
         gfx_base,
         &IS_RESOLUTION_POSSIBLE_HOOK
-    );
+    )?;
 
-    return success;
+    return Ok(());
 }
 
-pub fn install_direct3d11_display_wrapper(launcher_settings: &LauncherSettings) -> bool
+pub fn install_direct3d11_display_wrapper(launcher_settings: &LauncherSettings) -> Result<(), Box<dyn std::error::Error>>
 {
-    let main_base = unsafe { GetModuleHandleA(b"S4_Main.exe\0".as_ptr()) } as usize;
-    let gfx_base = unsafe { GetModuleHandleA(b"GfxEngine.dll\0".as_ptr()) } as usize;
-    if main_base == 0 || gfx_base == 0
-    {
-        return false;
-    }
+    let main_base = require_module(b"S4_Main.exe\0", "S4_Main.exe")?;
+    let gfx_base = require_module(b"GfxEngine.dll\0", "GfxEngine.dll")?;
 
     if !enable_dpi_awarness()
     {
-        println!("WARNING: Failed to set DPI awareness. This shouldn't happen unless you've set DPI manually in Windows Compatibility properties tab.");
+        println!("[DLL] WARNING: Failed to set DPI awareness. This shouldn't happen unless you've set DPI manually in Windows Compatibility properties tab.");
     }
 
     // Disable all compatibility checks and patch everything so that the game doesn't try to take exclusive ownership of the primary
     // display surface
-    let mut success = disable_compatibility_checks(main_base, gfx_base);
+    disable_compatibility_checks(main_base, gfx_base)?;
 
     // Overwrite ScreenToClient, ClientToScreen, and GetWindowRect pointers in the Import Address Table so every Win32 coordinate
     // check in S4_Main and GfxEngine lines up with our scaled viewport instead of raw desktop pixels.
@@ -932,8 +938,8 @@ pub fn install_direct3d11_display_wrapper(launcher_settings: &LauncherSettings) 
     {
         ORIGINAL_SCREEN_TO_CLIENT.store(current_screen_to_client, Ordering::SeqCst);
         let hook_pointer_bytes = (hook_screen_to_client as *const () as usize as u32).to_le_bytes();
-        success &= write_text_section(main_base + S4_MAIN_IMPORT_SCREEN_TO_CLIENT_POINTER, &hook_pointer_bytes);
-        success &= write_text_section(gfx_base + GFX_IMPORT_SCREEN_TO_CLIENT_POINTER, &hook_pointer_bytes);
+        write_text_section(main_base + S4_MAIN_IMPORT_SCREEN_TO_CLIENT_POINTER, &hook_pointer_bytes, None)?;
+        write_text_section(gfx_base + GFX_IMPORT_SCREEN_TO_CLIENT_POINTER, &hook_pointer_bytes, None)?;
     }
 
     let current_client_to_screen = unsafe { *((main_base + S4_MAIN_IMPORT_CLIENT_TO_SCREEN_POINTER) as *const usize) };
@@ -941,7 +947,7 @@ pub fn install_direct3d11_display_wrapper(launcher_settings: &LauncherSettings) 
     {
         ORIGINAL_CLIENT_TO_SCREEN.store(current_client_to_screen, Ordering::SeqCst);
         let hook_pointer_bytes = (hook_client_to_screen as *const () as usize as u32).to_le_bytes();
-        success &= write_text_section(main_base + S4_MAIN_IMPORT_CLIENT_TO_SCREEN_POINTER, &hook_pointer_bytes);
+        write_text_section(main_base + S4_MAIN_IMPORT_CLIENT_TO_SCREEN_POINTER, &hook_pointer_bytes, None)?;
     }
 
     let current_get_window_rect = unsafe { *((main_base + S4_MAIN_IMPORT_GET_WINDOW_RECT_POINTER) as *const usize) };
@@ -949,25 +955,26 @@ pub fn install_direct3d11_display_wrapper(launcher_settings: &LauncherSettings) 
     {
         ORIGINAL_GET_WINDOW_RECT.store(current_get_window_rect, Ordering::SeqCst);
         let hook_pointer_bytes = (hook_get_window_rect as *const () as usize as u32).to_le_bytes();
-        success &= write_text_section(main_base + S4_MAIN_IMPORT_GET_WINDOW_RECT_POINTER, &hook_pointer_bytes);
+        write_text_section(main_base + S4_MAIN_IMPORT_GET_WINDOW_RECT_POINTER, &hook_pointer_bytes, None)?;
     }
 
     // Take over window styling and sizing before S4_Main asks GetWindowRect where to put dialogs and tooltips.
-    success &= install_return_hook(
+    install_return_hook(
         main_base + S4_MAIN_APPLY_RENDER_WINDOW_STYLE_AND_SIZE_FUNCTION,
         hook_apply_render_window_style_and_size,
         main_base,
         &APPLY_WINDOW_STYLE_HOOK,
-    );
+    )?;
 
     // Hook the final present and swap the surface to our own
-    success &= install_return_hook_with_stack_cleanup(
+    install_return_hook_with_stack_cleanup(
         gfx_base + GFX_SHOW_FRAME_FUNCTION,
         4,
         show_frame_hook,
         gfx_base,
         &SHOW_FRAME_HOOK
-    );
+    )?;
 
-    return success;
+    println!("[DX11Wrapper] Display wrapper hooks installed");
+    return Ok(());
 }

@@ -15,11 +15,42 @@ pub const PAGE_EXECUTE_READWRITE: DWORD = 0x40;
 unsafe extern "system"
 {
     pub unsafe fn GetModuleHandleA(lpModuleName: LPCSTR) -> HINSTANCE;
+    pub unsafe fn GetModuleFileNameA(hModule: HINSTANCE, lpFilename: *mut u8, nSize: DWORD) -> DWORD;
     pub unsafe fn VirtualProtect(lpAddress: LPVOID, dwSize: usize, flNewProtect: DWORD, lpflOldProtect: *mut DWORD) -> BOOL;
     pub unsafe fn FlushInstructionCache(hProcess: HANDLE, lpBaseAddress: *const c_void, dwSize: usize) -> BOOL;
     pub unsafe fn GetCurrentProcess() -> HANDLE;
     pub unsafe fn AllocConsole() -> BOOL;
     pub unsafe fn TerminateProcess(hProcess: HANDLE, uExitCode: DWORD) -> BOOL;
+}
+
+pub fn require_module(module_name_cstr: &[u8], display_name: &str) -> Result<usize, Box<dyn std::error::Error>>
+{
+    let base = unsafe { GetModuleHandleA(module_name_cstr.as_ptr()) } as usize;
+    if base == 0
+    {
+        return Err(format!(
+            "Failed to find loaded module '{}': {}",
+            display_name,
+            std::io::Error::last_os_error()
+        )
+        .into());
+    }
+    return Ok(base);
+}
+
+pub fn get_module_path(handle: HINSTANCE) -> Option<String>
+{
+    if handle.is_null()
+    {
+        return None;
+    }
+    let mut buf = [0u8; 512];
+    let len = unsafe { GetModuleFileNameA(handle, buf.as_mut_ptr(), buf.len() as DWORD) } as usize;
+    if len == 0
+    {
+        return None;
+    }
+    return Some(String::from_utf8_lossy(&buf[..len.min(buf.len())]).into_owned());
 }
 
 #[link(name = "user32")]
@@ -28,22 +59,64 @@ unsafe extern "system"
     pub unsafe fn _MessageBoxA(hWnd: *mut c_void, lpText: LPCSTR, lpCaption: LPCSTR, uType: u32) -> i32;
 }
 
-pub fn write_text_section(address: usize, bytes: &[u8]) -> bool
+pub fn write_text_section(address: usize, bytes: &[u8], original_bytes: Option<&[u8]>) -> Result<(), Box<dyn std::error::Error>>
 {
     let address = address as *mut u8;
     unsafe
     {
+        if let Some(original_bytes) = original_bytes
+        {
+            if bytes.len() != original_bytes.len()
+            {
+                return Err(format!("write_text_section incorrect length at address {:#X}! {} vs {}", address.addr(), bytes.len(), original_bytes.len()).into());
+            }
+
+            let actual_bytes = std::slice::from_raw_parts(address, original_bytes.len());
+            if actual_bytes != original_bytes
+            {
+                return Err(format!(
+                    "Critical error! write_text_section bytes mismatch at {:#X}. Expected: {:?}, actual: {:?}. Please make sure you're running the Gold version from GOG (2.50.1516 build 10141202). This is the only compatible version for now.",
+                    address.addr(),
+                    original_bytes,
+                    actual_bytes).into()
+                );
+            }
+        }
         let mut old: u32 = 0;
         if VirtualProtect(address.cast(), bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0
         {
-            return false;
+            return Err(format!(
+                "Failed to change permission of a memory page. Address: {:#X}, bytes: {:?}, OS error: {}",
+                address.addr(),
+                bytes,
+                std::io::Error::last_os_error()
+            )
+            .into());
         }
 
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len());
-        let flushed = FlushInstructionCache(GetCurrentProcess(), address.cast(), bytes.len()) != 0;
+        if FlushInstructionCache(GetCurrentProcess(), address.cast(), bytes.len()) == 0
+        {
+            return Err(format!(
+                "Failed to flush instruction cache. Address: {:#X}, bytes: {:?}, OS error: {}",
+                address.addr(),
+                bytes,
+                std::io::Error::last_os_error()
+            )
+            .into());
+        }
         let mut ignored = 0;
-        let restored = VirtualProtect(address.cast(), bytes.len(), old, &mut ignored) != 0;
-        return flushed && restored;
+        if VirtualProtect(address.cast(), bytes.len(), old, &mut ignored) == 0
+        {
+            return Err(format!(
+                "Failed to restore memory page permissions. Address: {:#X}, bytes: {:?}, OS error: {}",
+                address.addr(),
+                bytes,
+                std::io::Error::last_os_error()
+            )
+            .into());
+        }
+        return Ok(());
     }
 }
 
@@ -96,9 +169,9 @@ pub fn find_text_section(module_base: usize) -> Option<&'static [u8]>
     return None;
 }
 
-pub fn install_jump_to_return_hook(hook_address: usize, resume_address: usize, callback: JmpToRetRoutine, hooks: &mut Vec<usize>) -> bool
+pub fn install_jump_to_return_hook(hook_address: usize, resume_address: usize, callback: JmpToRetRoutine, hooks: &mut Vec<usize>) -> Result<(), Box<dyn std::error::Error>>
 {
-    let hook_result = unsafe
+    let hook = unsafe
     {
         Hooker::new(
             hook_address,
@@ -108,21 +181,11 @@ pub fn install_jump_to_return_hook(hook_address: usize, resume_address: usize, c
             HookFlags::empty(),
         )
         .hook()
+        .map_err(|error| format!("Failed to install JmpToRet hook at {hook_address:#X} (resume={resume_address:#X}): {error}"))?
     };
+    hooks.push(Box::into_raw(Box::new(hook)) as usize);
 
-    match hook_result
-    {
-        Ok(hook) =>
-        {
-            // Keep HookPoint leaked intentionally on the heap; dropping HookPoint removes the detour
-            hooks.push(Box::into_raw(Box::new(hook)) as usize);
-            return true;
-        }
-        Err(_) =>
-        {
-            return false;
-        }
-    }
+    return Ok(());
 }
 
 #[inline]
@@ -228,7 +291,7 @@ pub fn direct3d7_set_render_target(direct3d_device: *mut c_void, raw_directdraw_
     unsafe { set_render_target(direct3d_device, raw_directdraw_surface, 0) }
 }
 
-pub fn install_return_hook(address: usize, callback: RetnRoutine, user_data: usize, storage: &AtomicPtr<HookPoint>) -> bool
+pub fn install_return_hook(address: usize, callback: RetnRoutine, user_data: usize, storage: &AtomicPtr<HookPoint>) -> Result<(), Box<dyn std::error::Error>>
 {
     return install_return_hook_with_stack_cleanup(address, 0, callback, user_data, storage);
 }
@@ -239,9 +302,9 @@ pub fn install_return_hook_with_stack_cleanup(
     callback: RetnRoutine,
     user_data: usize,
     storage: &AtomicPtr<HookPoint>,
-) -> bool
+) -> Result<(), Box<dyn std::error::Error>>
 {
-    let hook_result = unsafe
+    let hook_point = unsafe
     {
         Hooker::new(
             address,
@@ -251,27 +314,19 @@ pub fn install_return_hook_with_stack_cleanup(
             HookFlags::empty(),
         )
         .hook()
+        .map_err(|error| format!("Failed to install Retn({stack_cleanup_bytes}) hook at {address:#X}: {error}"))?
     };
 
-    match hook_result
+    let old = storage.swap(Box::into_raw(Box::new(hook_point)), Ordering::SeqCst);
+    if !old.is_null()
     {
-        Ok(hook) =>
-        {
-            let old = storage.swap(Box::into_raw(Box::new(hook)), Ordering::SeqCst);
-            if !old.is_null()
-            {
-                unsafe { drop(Box::from_raw(old)) };
-            }
-            return true;
-        }
-        Err(_) =>
-        {
-            return false;
-        }
+        unsafe { drop(Box::from_raw(old)) };
     }
+
+    return Ok(());
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct LauncherSettings
 {
     pub resolution_width: u32,
@@ -402,6 +457,10 @@ pub const S4_MAIN_IMPORT_GET_WINDOW_RECT_POINTER: usize = 0x005C18A0 - S4_MAIN_A
 pub const S4_MAIN_IMPORT_CLIENT_TO_SCREEN_POINTER: usize = 0x005C18A4 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_STARTUP_INTRO_TRAILERS_GATE_JUMP: usize = 0x004EB2CE - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_ZOOM_COORDINATES_INSTRUCTION: usize = 0x004CA92C - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_DEFAULT_SCREEN_MODE_PUSH_IMMEDIATE: usize = 0x004E74F1 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_INIT_RENDER_ENV_SCREEN_MODE_LOAD: usize = 0x004EC2BE - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_GUI_LAYOUT_RESOURCES_MIN_HEIGHT_IMMEDIATE: usize = 0x00561568 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_GUI_LAYOUT_CAMERA_WINDOW_MIN_HEIGHT_IMMEDIATE: usize = 0x00561621 - S4_MAIN_ADDRESS_IDA;
 
 //
 // --------------------------------------------- GuiEngine2.dll ---------------------------------------------

@@ -26,10 +26,12 @@ use windows::
                 DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_DISCARD, DXGI_SWAP_EFFECT_FLIP_DISCARD,
                 DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter, IDXGIDevice, IDXGIFactory, IDXGISwapChain,
             },
+            Gdi::{GetDC, GetDeviceCaps, GetMonitorInfoA, LOGPIXELSX, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ReleaseDC},
         },
+        System::LibraryLoader::{GetModuleHandleA, GetProcAddress},
         UI::WindowsAndMessaging::GetClientRect,
     },
-    core::{BOOL, Interface},
+    core::{BOOL, Interface, s},
 };
 
 const DEFAULT_WINDOW_WIDTH: i32 = 800;
@@ -64,6 +66,51 @@ pub struct Direct3D11Presenter
     source_height: u32,
     swap_chain_width: u32,
     swap_chain_height: u32,
+    last_logged_source_width: u32,
+    last_logged_source_height: u32,
+    last_logged_viewport: (i32, i32, i32, i32),
+}
+
+unsafe fn query_window_dpi_and_monitor(window_handle: HWND) -> (u32, i32, i32)
+{
+    let mut dpi: u32 = 0;
+    if let Ok(user32) = unsafe { GetModuleHandleA(s!("user32.dll")) }
+    {
+        if let Some(symbol) = unsafe { GetProcAddress(user32, s!("GetDpiForWindow")) }
+        {
+            type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
+            let get_dpi_for_window: GetDpiForWindowFn = unsafe { std::mem::transmute(symbol) };
+            dpi = unsafe { get_dpi_for_window(window_handle) };
+        }
+    }
+    if dpi == 0
+    {
+        let hdc = unsafe { GetDC(Some(window_handle)) };
+        if !hdc.is_invalid()
+        {
+            dpi = unsafe { GetDeviceCaps(Some(hdc), LOGPIXELSX) }.max(0) as u32;
+            let _ = unsafe { ReleaseDC(Some(window_handle), hdc) };
+        }
+    }
+
+    let mut monitor_width = 0;
+    let mut monitor_height = 0;
+    let monitor = unsafe { MonitorFromWindow(window_handle, MONITOR_DEFAULTTONEAREST) };
+    if !monitor.is_invalid()
+    {
+        let mut monitor_info = MONITORINFO
+        {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoA(monitor, &mut monitor_info) }.as_bool()
+        {
+            monitor_width = monitor_info.rcMonitor.right - monitor_info.rcMonitor.left;
+            monitor_height = monitor_info.rcMonitor.bottom - monitor_info.rcMonitor.top;
+        }
+    }
+
+    return (dpi, monitor_width, monitor_height);
 }
 
 unsafe impl Send for Direct3D11Presenter {}
@@ -76,15 +123,30 @@ impl Direct3D11Presenter
         let _ = unsafe { GetClientRect(window_handle, &mut client_rectangle) };
         let initial_width = (client_rectangle.right - client_rectangle.left).max(1) as u32;
         let initial_height = (client_rectangle.bottom - client_rectangle.top).max(1) as u32;
+        let (dpi, monitor_width, monitor_height) = unsafe { query_window_dpi_and_monitor(window_handle) };
+        println!(
+            "[Direct3D11] Creating SwapChain: client={}x{}, window_dpi={} ({}%), monitor={}x{}",
+            initial_width,
+            initial_height,
+            dpi,
+            (dpi * 100) / 96,
+            monitor_width,
+            monitor_height,
+        );
 
         let feature_levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0];
         let mut swap_chain: Option<IDXGISwapChain> = None;
         let mut device: Option<ID3D11Device> = None;
         let mut device_context: Option<ID3D11DeviceContext> = None;
 
-        let attempts = [(2u32, DXGI_SWAP_EFFECT_FLIP_DISCARD), (1u32, DXGI_SWAP_EFFECT_DISCARD)];
+        let attempts = [
+            (2u32, DXGI_SWAP_EFFECT_FLIP_DISCARD, "FLIP_DISCARD"),
+            (1u32, DXGI_SWAP_EFFECT_DISCARD, "DISCARD"),
+        ];
+        let mut chosen_swap_effect = "";
+        let mut chosen_feature_level = D3D_FEATURE_LEVEL_10_0;
         let mut last_error = None;
-        for (buffer_count, swap_effect) in attempts
+        for (buffer_count, swap_effect, swap_label) in attempts
         {
             let mut description = DXGI_SWAP_CHAIN_DESC::default();
             description.BufferDesc.Width = initial_width;
@@ -110,13 +172,21 @@ impl Direct3D11Presenter
                     Some(&description),
                     Some(&mut swap_chain),
                     Some(&mut device),
-                    None,
+                    Some(&mut chosen_feature_level),
                     Some(&mut device_context),
                 )
             }
             {
-                Ok(()) => break,
-                Err(error) => last_error = Some(error),
+                Ok(()) =>
+                {
+                    chosen_swap_effect = swap_label;
+                    break;
+                }
+                Err(error) =>
+                {
+                    println!("[Direct3D11] D3D11CreateDeviceAndSwapChain ({swap_label}, buffers={buffer_count}) failed: {error}");
+                    last_error = Some(error);
+                }
             }
         }
 
@@ -125,15 +195,33 @@ impl Direct3D11Presenter
         {
             if let Some(error) = last_error
             {
-                println!("[Direct3D11] D3D11CreateDeviceAndSwapChain failed: {}", error);
+                println!("[Direct3D11] All D3D11CreateDeviceAndSwapChain attempts failed. Last error: {}", error);
             }
             return None;
         };
+
+        println!(
+            "[Direct3D11] Device created: feature_level={:#X}, swap_effect={}",
+            chosen_feature_level.0, chosen_swap_effect
+        );
 
         if let Ok(dxgi_device) = device.cast::<IDXGIDevice>()
         {
             if let Ok(dxgi_adapter) = unsafe { dxgi_device.GetParent::<IDXGIAdapter>() }
             {
+                if let Ok(adapter_desc) = unsafe { dxgi_adapter.GetDesc() }
+                {
+                    let end = adapter_desc.Description.iter().position(|&c| c == 0).unwrap_or(adapter_desc.Description.len());
+                    let gpu_name = String::from_utf16_lossy(&adapter_desc.Description[..end]);
+                    println!(
+                        "[Direct3D11] GPU Adapter: \"{}\" (Vendor={:#06X}, Device={:#06X}, VRAM={} MB, Shared={} MB)",
+                        gpu_name,
+                        adapter_desc.VendorId,
+                        adapter_desc.DeviceId,
+                        adapter_desc.DedicatedVideoMemory / (1024 * 1024),
+                        adapter_desc.SharedSystemMemory / (1024 * 1024),
+                    );
+                }
                 if let Ok(dxgi_factory) = unsafe { dxgi_adapter.GetParent::<IDXGIFactory>() }
                 {
                     let _ = unsafe { dxgi_factory.MakeWindowAssociation(window_handle, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER) };
@@ -143,9 +231,14 @@ impl Direct3D11Presenter
 
         let mut vertex_shader: Option<ID3D11VertexShader> = None;
         let mut pixel_shader: Option<ID3D11PixelShader> = None;
-        if unsafe { device.CreateVertexShader(VERTEX_SHADER_BYTECODE, None, Some(&mut vertex_shader)) }.is_err()
-            || unsafe { device.CreatePixelShader(PIXEL_SHADER_BYTECODE, None, Some(&mut pixel_shader)) }.is_err()
+        if let Err(error) = unsafe { device.CreateVertexShader(VERTEX_SHADER_BYTECODE, None, Some(&mut vertex_shader)) }
         {
+            println!("[Direct3D11] CreateVertexShader failed: {error}");
+            return None;
+        }
+        if let Err(error) = unsafe { device.CreatePixelShader(PIXEL_SHADER_BYTECODE, None, Some(&mut pixel_shader)) }
+        {
+            println!("[Direct3D11] CreatePixelShader failed: {error}");
             return None;
         }
 
@@ -159,8 +252,9 @@ impl Direct3D11Presenter
             StructureByteStride: 0,
         };
         let mut constant_buffer: Option<ID3D11Buffer> = None;
-        if unsafe { device.CreateBuffer(&constant_buffer_description, None, Some(&mut constant_buffer)) }.is_err()
+        if let Err(error) = unsafe { device.CreateBuffer(&constant_buffer_description, None, Some(&mut constant_buffer)) }
         {
+            println!("[Direct3D11] CreateBuffer(ShaderConstants) failed: {error}");
             return None;
         }
 
@@ -180,6 +274,9 @@ impl Direct3D11Presenter
             source_height: 0,
             swap_chain_width: initial_width,
             swap_chain_height: initial_height,
+            last_logged_source_width: 0,
+            last_logged_source_height: 0,
+            last_logged_viewport: (0, 0, 0, 0),
         };
 
         if !unsafe { presenter.create_backbuffer_view() }
@@ -193,18 +290,28 @@ impl Direct3D11Presenter
     unsafe fn create_backbuffer_view(&mut self) -> bool
     {
         self.render_target_view = None;
-        let Ok(backbuffer) = (unsafe { self.swap_chain.GetBuffer::<ID3D11Texture2D>(0) })
-        else
+        let backbuffer = match unsafe { self.swap_chain.GetBuffer::<ID3D11Texture2D>(0) }
         {
-            return false;
+            Ok(bb) => bb,
+            Err(error) =>
+            {
+                println!("[Direct3D11] swap_chain.GetBuffer(0) failed: {error}");
+                return false;
+            }
         };
 
         let mut render_target_view: Option<ID3D11RenderTargetView> = None;
-        if unsafe { self.device.CreateRenderTargetView(&backbuffer, None, Some(&mut render_target_view)) }.is_err()
+        if let Err(error) = unsafe { self.device.CreateRenderTargetView(&backbuffer, None, Some(&mut render_target_view)) }
         {
+            println!("[Direct3D11] CreateRenderTargetView failed: {error}");
             return false;
         }
-        self.render_target_view = render_target_view;
+        return self.render_target_view_set(render_target_view);
+    }
+
+    fn render_target_view_set(&mut self, view: Option<ID3D11RenderTargetView>) -> bool
+    {
+        self.render_target_view = view;
         return self.render_target_view.is_some();
     }
 
@@ -230,8 +337,9 @@ impl Direct3D11Presenter
         texture_description.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE.0 as u32;
 
         let mut source_texture: Option<ID3D11Texture2D> = None;
-        if unsafe { self.device.CreateTexture2D(&texture_description, None, Some(&mut source_texture)) }.is_err()
+        if let Err(error) = unsafe { self.device.CreateTexture2D(&texture_description, None, Some(&mut source_texture)) }
         {
+            println!("[Direct3D11] CreateTexture2D({width}x{height}, R16_UINT) failed: {error}");
             return false;
         }
         let Some(texture) = source_texture
@@ -250,9 +358,14 @@ impl Direct3D11Presenter
             },
         };
         let mut source_view: Option<ID3D11ShaderResourceView> = None;
-        if unsafe { self.device.CreateShaderResourceView(&texture, Some(&view_description), Some(&mut source_view)) }.is_err()
-            || source_view.is_none()
+        if let Err(error) = unsafe { self.device.CreateShaderResourceView(&texture, Some(&view_description), Some(&mut source_view)) }
         {
+            println!("[Direct3D11] CreateShaderResourceView({width}x{height}) failed: {error}");
+            return false;
+        }
+        if source_view.is_none()
+        {
+            println!("[Direct3D11] CreateShaderResourceView({width}x{height}) returned None");
             return false;
         }
 
@@ -270,7 +383,12 @@ impl Direct3D11Presenter
 
     pub unsafe fn set_fullscreen_state(&mut self, fullscreen_enabled: bool) -> bool
     {
-        return unsafe { self.swap_chain.SetFullscreenState(fullscreen_enabled, None) }.is_ok();
+        if let Err(error) = unsafe { self.swap_chain.SetFullscreenState(fullscreen_enabled, None) }
+        {
+            println!("[Direct3D11] SetFullscreenState({fullscreen_enabled}) failed: {error}");
+            return false;
+        }
+        return true;
     }
 
     pub unsafe fn sync_swap_chain_size(&mut self, force_resize: bool) -> bool
@@ -284,13 +402,24 @@ impl Direct3D11Presenter
         {
             // Drop the old render target view first or DXGI refuses to resize the backbuffer.
             self.render_target_view = None;
-            if unsafe { self.swap_chain.ResizeBuffers(0, client_width, client_height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0)) }
-                .is_err()
+            if let Err(error) = unsafe { self.swap_chain.ResizeBuffers(0, client_width, client_height, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0)) }
             {
+                println!("[Direct3D11] swap_chain.ResizeBuffers({client_width}x{client_height}) failed: {error}");
                 return false;
             }
             self.swap_chain_width = client_width;
             self.swap_chain_height = client_height;
+            let (dpi, monitor_width, monitor_height) = unsafe { query_window_dpi_and_monitor(self.window_handle) };
+            println!(
+                "[Direct3D11] SwapChain resized: {}x{} (force={}, dpi={} [{}%], monitor={}x{})",
+                client_width,
+                client_height,
+                force_resize,
+                dpi,
+                (dpi * 100) / 96,
+                monitor_width,
+                monitor_height,
+            );
             return unsafe { self.create_backbuffer_view() };
         }
 
@@ -328,8 +457,9 @@ impl Direct3D11Presenter
         };
 
         let mut mapped_texture = D3D11_MAPPED_SUBRESOURCE::default();
-        if unsafe { self.device_context.Map(source_texture, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped_texture)) }.is_err()
+        if let Err(error) = unsafe { self.device_context.Map(source_texture, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped_texture)) }
         {
+            println!("[Direct3D11] Map(source_texture, {width}x{height}) failed: {error}");
             return false;
         }
         // Copy row by row because the game surface and the GPU texture can pad each scanline to different pitches.
@@ -365,6 +495,26 @@ impl Direct3D11Presenter
             unsafe { self.device_context.Unmap(&self.constant_buffer, 0) };
         }
 
+        if self.last_logged_source_width != width
+            || self.last_logged_source_height != height
+            || self.last_logged_viewport != viewport_rectangle
+        {
+            self.last_logged_source_width = width;
+            self.last_logged_source_height = height;
+            self.last_logged_viewport = viewport_rectangle;
+            println!(
+                "[Direct3D11] Present geometry: source={}x{} -> viewport={}x{} at ({}, {}), swapchain={}x{}",
+                width,
+                height,
+                viewport_rectangle.2,
+                viewport_rectangle.3,
+                viewport_rectangle.0,
+                viewport_rectangle.1,
+                self.swap_chain_width,
+                self.swap_chain_height,
+            );
+        }
+
         let black = [0.0f32, 0.0f32, 0.0f32, 1.0f32];
         let viewport = D3D11_VIEWPORT
         {
@@ -394,7 +544,15 @@ impl Direct3D11Presenter
             self.device_context.Draw(3, 0);
         }
 
-        return unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)) }.is_ok();
+        if let Err(error) = unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)) }.ok()
+        {
+            let removed_reason = unsafe { self.device.GetDeviceRemovedReason() };
+            println!(
+                "[Direct3D11] swap_chain.Present failed: {error} (GetDeviceRemovedReason={removed_reason:?})"
+            );
+            return false;
+        }
+        return true;
     }
 }
 
