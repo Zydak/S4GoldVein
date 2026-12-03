@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
+    collections::VecDeque,
     ffi::{CStr, CString, c_void},
     mem::{size_of, zeroed},
     path::Path,
@@ -713,6 +714,8 @@ impl Default for LauncherSettings
     }
 }
 
+const MAX_LOG_LINES: usize = 2000;
+
 struct LauncherGui
 {
     game_running: bool,
@@ -720,7 +723,7 @@ struct LauncherGui
     window_mode: WindowMode,
     launcher_settings: LauncherSettings,
     patch_filter: String,
-    logs: Vec<String>,
+    logs: VecDeque<String>,
     log_receiver: Option<Receiver<LauncherEvent>>,
 }
 
@@ -728,7 +731,16 @@ impl LauncherGui
 {
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self
     {
-        let visuals = egui::Visuals::dark();
+        let mut visuals = egui::Visuals::dark();
+
+        visuals.selection.bg_fill = egui::Color32::from_rgb(75, 75, 75);
+        visuals.selection.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(230, 230, 230));
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(65, 65, 65);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(65, 65, 65);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(140, 140, 140));
+        visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(85, 85, 85);
+        visuals.widgets.active.bg_fill = egui::Color32::from_rgb(85, 85, 85);
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(180, 180, 180));
 
         creation_context.egui_ctx.set_theme(egui::Theme::Dark);
         creation_context.egui_ctx.set_visuals_of(egui::Theme::Dark, visuals.clone());
@@ -755,9 +767,18 @@ impl LauncherGui
             window_mode: WindowMode::Auto,
             launcher_settings,
             patch_filter: String::new(),
-            logs: vec![String::from("Console Started")],
+            logs: VecDeque::from([String::from("Console Started")]),
             log_receiver: None
         }
+    }
+
+    fn push_log(logs: &mut VecDeque<String>, line: impl Into<String>)
+    {
+        while logs.len() >= MAX_LOG_LINES
+        {
+            logs.pop_front();
+        }
+        logs.push_back(line.into());
     }
 
     fn save_config(&self)
@@ -821,7 +842,7 @@ impl LauncherGui
                     !self.game_running,
                     egui::TextEdit::singleline(&mut self.launcher_settings.directory)
                         .desired_width(text_w)
-                        .hint_text("Select Settlers 4 Gold folder..."),
+                        .hint_text("Select Settlers 4 Gold folder...")
                 );
                 if ui.add_enabled(!self.game_running, egui::Button::new("Browse...")).clicked()
                 {
@@ -1040,7 +1061,7 @@ impl LauncherGui
                 }
             }
         });
-        ui.label(egui::RichText::new("Mission wins still save normally to Config\\MiscData2.cfg.").small().weak());
+        ui.label(egui::RichText::new("Mission wins still save normally to Config\\MiscData2.cfg.").weak());
         ui.add_space(6.0);
 
         let groups: [(&str, &[(usize, &str)]); 3] = [
@@ -1120,11 +1141,11 @@ impl LauncherGui
                         Some(p.join("s4_launcher_log.txt"))
                     })
                     .unwrap_or_else(|| std::path::PathBuf::from("s4_launcher_log.txt"));
-                let content = self.logs.join("\n");
+                let content = self.logs.make_contiguous().join("\n");
                 match std::fs::write(&path, content)
                 {
-                    Ok(()) => self.logs.push(format!("[LAUNCHER] Exported log to {}", path.display())),
-                    Err(e) => self.logs.push(format!("[ERROR] Failed to export log: {e}")),
+                    Ok(()) => Self::push_log(&mut self.logs, format!("[LAUNCHER] Exported log to {}", path.display())),
+                    Err(e) => Self::push_log(&mut self.logs, format!("[ERROR] Failed to export log: {e}")),
                 }
             }
         });
@@ -1179,7 +1200,7 @@ impl eframe::App for LauncherGui
             {
                 match ev
                 {
-                    LauncherEvent::Log(line) => self.logs.push(line),
+                    LauncherEvent::Log(line) => Self::push_log(&mut self.logs, line),
                     LauncherEvent::Exited(code) => exited_code = Some(code),
                 }
             }
@@ -1188,7 +1209,7 @@ impl eframe::App for LauncherGui
         {
             self.game_running = false;
             self.log_receiver = None;
-            self.logs.push(format!("[LAUNCHER] S4_Main.exe exited with code {code}"));
+            Self::push_log(&mut self.logs, format!("[LAUNCHER] S4_Main.exe exited with code {code}"));
         }
 
         let prev_settings = self.launcher_settings.clone();
@@ -1221,17 +1242,24 @@ fn main()
         }
     }));
 
+    let app_icon = std::sync::Arc::new(egui::IconData {
+        rgba: include_bytes!("../../images/goldvein_icon_32x32.rgba").to_vec(),
+        width: 32,
+        height: 32,
+    });
+
     let mut native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([700.0, 500.0])
-            .with_min_inner_size([700.0, 500.0]),
+            .with_min_inner_size([700.0, 500.0])
+            .with_icon(app_icon),
         centered: true,
         ..Default::default()
     };
     native_options.glow_options.vsync = false;
 
     eframe::run_native(
-        "Settlers IV Gold Launcher",
+        "GoldVein Launcher",
         native_options,
         Box::new(|cc| Ok(Box::new(LauncherGui::new(cc)))),
     ).unwrap();
