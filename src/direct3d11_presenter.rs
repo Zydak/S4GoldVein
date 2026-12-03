@@ -7,8 +7,9 @@ use windows::
         {
             Direct3D::
             {
-                D3D11_SRV_DIMENSION_TEXTURE2D, D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
-                D3D_FEATURE_LEVEL_11_0, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                D3D11_SRV_DIMENSION_TEXTURE2D, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
+                D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+                D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
             },
             Direct3D11::
             {
@@ -140,14 +141,59 @@ impl Direct3D11Presenter
         let mut device_context: Option<ID3D11DeviceContext> = None;
 
         let attempts = [
-            (2u32, DXGI_SWAP_EFFECT_FLIP_DISCARD, "FLIP_DISCARD"),
-            (1u32, DXGI_SWAP_EFFECT_DISCARD, "DISCARD"),
+            (
+                D3D_DRIVER_TYPE_HARDWARE,
+                "HARDWARE",
+                2u32,
+                DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                "FLIP_DISCARD",
+                "primary GPU with Win10+ flip presentation",
+            ),
+            (
+                D3D_DRIVER_TYPE_HARDWARE,
+                "HARDWARE",
+                1u32,
+                DXGI_SWAP_EFFECT_DISCARD,
+                "DISCARD",
+                "GPU fallback when FLIP_DISCARD is unsupported (e.g. Win7/8/Wine)",
+            ),
+            (
+                D3D_DRIVER_TYPE_WARP,
+                "WARP",
+                2u32,
+                DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                "FLIP_DISCARD",
+                "CPU software rasterizer fallback because all HARDWARE attempts failed",
+            ),
+            (
+                D3D_DRIVER_TYPE_WARP,
+                "WARP",
+                1u32,
+                DXGI_SWAP_EFFECT_DISCARD,
+                "DISCARD",
+                "CPU software rasterizer + legacy DISCARD fallback when FLIP_DISCARD fails on WARP",
+            ),
         ];
+        let mut chosen_driver = "";
         let mut chosen_swap_effect = "";
         let mut chosen_feature_level = D3D_FEATURE_LEVEL_10_0;
         let mut last_error = None;
-        for (buffer_count, swap_effect, swap_label) in attempts
+        let mut logged_warp_transition = false;
+
+        for (driver_type, driver_label, buffer_count, swap_effect, swap_label, reason) in attempts
         {
+            if driver_type == D3D_DRIVER_TYPE_WARP && !logged_warp_transition
+            {
+                logged_warp_transition = true;
+                println!(
+                    "[Direct3D11] All HARDWARE device creation attempts failed (e.g. VM without 3D accel, missing/basic GPU driver, RDP, or pre-DX10 GPU). falling back to D3D_DRIVER_TYPE_WARP (CPU software rasterizer)"
+                );
+            }
+
+            println!(
+                "[Direct3D11] Trying D3D11CreateDeviceAndSwapChain: driver={driver_label}, swap_effect={swap_label}, buffers={buffer_count} ({reason})"
+            );
+
             let mut description = DXGI_SWAP_CHAIN_DESC::default();
             description.BufferDesc.Width = initial_width;
             description.BufferDesc.Height = initial_height;
@@ -160,11 +206,15 @@ impl Direct3D11Presenter
             description.Windowed = BOOL(1);
             description.SwapEffect = swap_effect;
 
+            swap_chain = None;
+            device = None;
+            device_context = None;
+
             match unsafe
             {
                 D3D11CreateDeviceAndSwapChain(
                     None,
-                    D3D_DRIVER_TYPE_HARDWARE,
+                    driver_type,
                     HMODULE::default(),
                     D3D11_CREATE_DEVICE_FLAG(0),
                     Some(&feature_levels),
@@ -179,12 +229,15 @@ impl Direct3D11Presenter
             {
                 Ok(()) =>
                 {
+                    chosen_driver = driver_label;
                     chosen_swap_effect = swap_label;
                     break;
                 }
                 Err(error) =>
                 {
-                    println!("[Direct3D11] D3D11CreateDeviceAndSwapChain ({swap_label}, buffers={buffer_count}) failed: {error}");
+                    println!(
+                        "[Direct3D11] D3D11CreateDeviceAndSwapChain failed (driver={driver_label}, swap_effect={swap_label}, buffers={buffer_count}): {error}"
+                    );
                     last_error = Some(error);
                 }
             }
@@ -195,38 +248,66 @@ impl Direct3D11Presenter
         {
             if let Some(error) = last_error
             {
-                println!("[Direct3D11] All D3D11CreateDeviceAndSwapChain attempts failed. Last error: {}", error);
+                println!(
+                    "[Direct3D11] All HARDWARE and WARP D3D11CreateDeviceAndSwapChain attempts failed (check D3D11 runtime / d3d10warp.dll / feature level >= 10_0). Last error: {error}"
+                );
             }
             return None;
         };
 
         println!(
-            "[Direct3D11] Device created: feature_level={:#X}, swap_effect={}",
-            chosen_feature_level.0, chosen_swap_effect
+            "[Direct3D11] Device created: driver={}, feature_level={:#X}, swap_effect={}",
+            chosen_driver, chosen_feature_level.0, chosen_swap_effect
         );
-
-        if let Ok(dxgi_device) = device.cast::<IDXGIDevice>()
+        if chosen_driver == "WARP"
         {
-            if let Ok(dxgi_adapter) = unsafe { dxgi_device.GetParent::<IDXGIAdapter>() }
+            println!(
+                "[Direct3D11] Running on WARP CPU software rasterizer"
+            );
+        }
+
+        match device.cast::<IDXGIDevice>()
+        {
+            Ok(dxgi_device) => match unsafe { dxgi_device.GetParent::<IDXGIAdapter>() }
             {
-                if let Ok(adapter_desc) = unsafe { dxgi_adapter.GetDesc() }
+                Ok(dxgi_adapter) =>
                 {
-                    let end = adapter_desc.Description.iter().position(|&c| c == 0).unwrap_or(adapter_desc.Description.len());
-                    let gpu_name = String::from_utf16_lossy(&adapter_desc.Description[..end]);
-                    println!(
-                        "[Direct3D11] GPU Adapter: \"{}\" (Vendor={:#06X}, Device={:#06X}, VRAM={} MB, Shared={} MB)",
-                        gpu_name,
-                        adapter_desc.VendorId,
-                        adapter_desc.DeviceId,
-                        adapter_desc.DedicatedVideoMemory / (1024 * 1024),
-                        adapter_desc.SharedSystemMemory / (1024 * 1024),
-                    );
+                    match unsafe { dxgi_adapter.GetDesc() }
+                    {
+                        Ok(adapter_desc) =>
+                        {
+                            let end = adapter_desc.Description.iter().position(|&c| c == 0).unwrap_or(adapter_desc.Description.len());
+                            let gpu_name = String::from_utf16_lossy(&adapter_desc.Description[..end]);
+                            println!(
+                                "[Direct3D11] GPU Adapter: \"{}\" (Vendor={:#06X}, Device={:#06X}, VRAM={} MB, Shared={} MB)",
+                                gpu_name,
+                                adapter_desc.VendorId,
+                                adapter_desc.DeviceId,
+                                adapter_desc.DedicatedVideoMemory / (1024 * 1024),
+                                adapter_desc.SharedSystemMemory / (1024 * 1024),
+                            );
+                        }
+                        Err(error) => println!("[Direct3D11] IDXGIAdapter::GetDesc failed (adapter metadata unavailable): {error}"),
+                    }
+                    match unsafe { dxgi_adapter.GetParent::<IDXGIFactory>() }
+                    {
+                        Ok(dxgi_factory) =>
+                        {
+                            if let Err(error) = unsafe {
+                                dxgi_factory.MakeWindowAssociation(window_handle, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER)
+                            }
+                            {
+                                println!(
+                                    "[Direct3D11] MakeWindowAssociation(NO_WINDOW_CHANGES | NO_ALT_ENTER) failed (DXGI may intercept Alt+Enter): {error}"
+                                );
+                            }
+                        }
+                        Err(error) => println!("[Direct3D11] IDXGIAdapter::GetParent(IDXGIFactory) failed: {error}"),
+                    }
                 }
-                if let Ok(dxgi_factory) = unsafe { dxgi_adapter.GetParent::<IDXGIFactory>() }
-                {
-                    let _ = unsafe { dxgi_factory.MakeWindowAssociation(window_handle, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER) };
-                }
-            }
+                Err(error) => println!("[Direct3D11] IDXGIDevice::GetParent(IDXGIAdapter) failed: {error}"),
+            },
+            Err(error) => println!("[Direct3D11] ID3D11Device::cast::<IDXGIDevice>() failed: {error}"),
         }
 
         let mut vertex_shader: Option<ID3D11VertexShader> = None;

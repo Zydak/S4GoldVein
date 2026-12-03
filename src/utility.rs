@@ -75,7 +75,7 @@ pub fn write_text_section(address: usize, bytes: &[u8], original_bytes: Option<&
             if actual_bytes != original_bytes
             {
                 return Err(format!(
-                    "Critical error! write_text_section bytes mismatch at {:#X}. Expected: {:?}, actual: {:?}. Please make sure you're running the Gold version from GOG (2.50.1516 build 10141202). This is the only compatible version for now.",
+                    "Critical error! write_text_section bytes mismatch at {:#X}. Expected: {:?}, actual: {:?}. Please make sure you're running the Gold version from GOG (v2.50.1516 build 10141202). This is the only compatible version for now.",
                     address.addr(),
                     original_bytes,
                     actual_bytes).into()
@@ -120,7 +120,7 @@ pub fn write_text_section(address: usize, bytes: &[u8], original_bytes: Option<&
     }
 }
 
-// Walks a loaded Portable Executable module's section headers in memory and returns its `.text` code section slice.
+// Walks a loaded Portable Executable module's section headers in memory and returns its .text code section slice.
 // Used by the Software shadow detour scanner to find every inlined run-length encoded shadow loop in GfxEngine.dll.
 pub fn find_text_section(module_base: usize) -> Option<&'static [u8]>
 {
@@ -326,6 +326,13 @@ pub fn install_return_hook_with_stack_cleanup(
     return Ok(());
 }
 
+pub const CAMPAIGN_COUNT: usize = 15;
+pub const CAMPAIGN_MAX_MISSIONS: [u8; CAMPAIGN_COUNT] = [
+    3, 3, 3, 12,
+    5, 5, 5, 3, 3, 1,
+    4, 4, 4, 4, 12,
+];
+
 #[derive(Default, Debug)]
 pub struct LauncherSettings
 {
@@ -336,7 +343,9 @@ pub struct LauncherSettings
     pub center_zoom: bool,
     pub skip_intro_trailers: bool,
     pub transparent_shadows: bool,
-    pub transparent_ui: bool
+    pub transparent_ui: bool,
+    pub unlock_campaigns: bool,
+    pub campaign_unlock_counts: [u8; CAMPAIGN_COUNT],
 }
 
 // ------------------------------------------------------
@@ -461,6 +470,12 @@ pub const S4_MAIN_DEFAULT_SCREEN_MODE_PUSH_IMMEDIATE: usize = 0x004E74F1 - S4_MA
 pub const S4_MAIN_INIT_RENDER_ENV_SCREEN_MODE_LOAD: usize = 0x004EC2BE - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_GUI_LAYOUT_RESOURCES_MIN_HEIGHT_IMMEDIATE: usize = 0x00561568 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_GUI_LAYOUT_CAMERA_WINDOW_MIN_HEIGHT_IMMEDIATE: usize = 0x00561621 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_CAMPAIGN_GET_PROGRESS_FUNCTION: usize = 0x004E9470 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_CAMPAIGN_MATCH_FINISHED_CALL_RETURN: usize = 0x004C5D1B - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_CAMPAIGN_SET_PROGRESS_CALL_RETURN: usize = 0x004E9650 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_GAME_SPEED: usize = 0x00652250 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_GAME_SETTINGS_POINTER: usize = 0x007B65C0 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_GAME_STATE_HANDLE_EVENT_FUNCTION: usize = 0x004C75F0 - S4_MAIN_ADDRESS_IDA;
 
 //
 // --------------------------------------------- GuiEngine2.dll ---------------------------------------------

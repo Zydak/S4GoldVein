@@ -5,6 +5,8 @@ mod transparency;
 mod in_game_hd;
 mod direct3d11_presenter;
 mod direct3d11_wrapper;
+mod campaigns;
+mod game_speed;
 
 use std::{ffi::{CStr, c_void}, ptr::null_mut, sync::OnceLock};
 use ilhook::x86::{CallbackOption, HookFlags, HookPoint, HookType, Hooker, Registers};
@@ -346,6 +348,23 @@ fn get_launcher_settings() -> Result<LauncherSettings, Box<dyn std::error::Error
     {
         settings.transparent_ui = transparent_ui.parse()?;
     }
+    if let Ok(unlock_campaigns) = std::env::var("S4_UNLOCK_CAMPAIGNS")
+    {
+        settings.unlock_campaigns = unlock_campaigns.parse()?;
+    }
+    settings.campaign_unlock_counts = CAMPAIGN_MAX_MISSIONS;
+    if let Ok(counts_str) = std::env::var("S4_CAMPAIGN_COUNTS")
+    {
+        let parts: Vec<&str> = counts_str.split(',').collect();
+        if parts.len() != CAMPAIGN_COUNT
+        {
+            return Err(format!("S4_CAMPAIGN_COUNTS expected {CAMPAIGN_COUNT} values, got {}", parts.len()).into());
+        }
+        for (i, part) in parts.iter().enumerate()
+        {
+            settings.campaign_unlock_counts[i] = part.trim().parse()?;
+        }
+    }
 
     return Ok(settings);
 }
@@ -361,6 +380,13 @@ fn set_up_hooks() -> Result<(), Box<dyn std::error::Error>>
         println!("[DLL] Step: disable_intro_videos");
         disable_intro_videos().map_err(|e| format!("disable_intro_videos failed: {e}"))?;
     }
+    if settings.unlock_campaigns
+    {
+        println!("[DLL] Step: install_campaign_unlocks");
+        campaigns::install_campaign_unlocks(&settings).map_err(|e| format!("install_campaign_unlocks failed: {e}"))?;
+    }
+    println!("[DLL] Step: install_game_speed");
+    game_speed::install_game_speed().map_err(|e| format!("install_game_speed failed: {e}"))?;
     if settings.in_game_resolution
     {
         println!("[DLL] Step: install_in_game_hd");
@@ -413,7 +439,7 @@ pub unsafe extern "system" fn init_mod(_param: LPVOID) -> DWORD
 unsafe extern "system" fn DllMain(_hinst_dll: HINSTANCE, fdw_reason: DWORD, _lpv_reserved: LPVOID) -> BOOL
 {
     // Keep DllMain minimal to avoid running hooks/Win32 setup inside OS loader lock,
-    // the launcher invokes exported `init_mod` in a separate thread after LoadLibraryW returns
+    // the launcher invokes exported init_mod in a separate thread after LoadLibraryW returns
     // so there won't be any deadlocks
     let _ = fdw_reason;
     return 1;

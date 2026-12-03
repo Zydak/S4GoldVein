@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::{
     ffi::{CStr, CString, c_void},
     mem::{size_of, zeroed},
@@ -6,9 +8,9 @@ use std::{
 };
 
 use eframe::egui;
-use windows::Win32::Foundation::{
+use windows::Win32::{Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, MAX_PATH, NTSTATUS, SetHandleInformation, WAIT_OBJECT_0,
-};
+}, UI::WindowsAndMessaging::{MB_OK, MB_ICONERROR, MessageBoxW}};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::ReadFile;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -36,9 +38,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOA, SHBrowseForFolderA, SHGetPathFromIDListA};
 use windows::core::{PCSTR, PCWSTR, PSTR, PWSTR, s};
 
-fn pick_game_folder() -> Option<String>
+fn pick_folder(title_text: &str) -> Option<String>
 {
-    let title = CString::new("Select Settlers 4 Gold folder").unwrap();
+    let title = CString::new(title_text).unwrap();
     let mut display_name = [0u8; MAX_PATH as usize];
     let mut path_buf = [0u8; MAX_PATH as usize];
 
@@ -467,7 +469,7 @@ fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>,
 {
     let mut current_path = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
     current_path.pop();
-    let dll_path_buf = current_path.join("s4_mod.dll");
+    let dll_path_buf = current_path.join("GoldVeinMod.dll");
     let exe_path = Path::new(&settings.directory).join("Exe").join("S4_Main.exe");
 
     send_log(queue_sender, context, format!("[LAUNCHER] Game dir: {}", settings.directory));
@@ -477,7 +479,7 @@ fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>,
         queue_sender,
         context,
         format!(
-            "[LAUNCHER] Settings: res={}x{}, dx11={}, in_game_hd={}, center_zoom={}, skip_trailers={}, shadows={}, ui={}",
+            "[LAUNCHER] Settings: res={}x{}, dx11={}, in_game_hd={}, center_zoom={}, skip_trailers={}, shadows={}, ui={}, unlock_campaigns={}",
             settings.resolution_width,
             settings.resolution_height,
             settings.dx11_presenter,
@@ -485,7 +487,8 @@ fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>,
             settings.center_zoom,
             settings.skip_intro_trailers,
             settings.transparent_shadows,
-            settings.transparent_ui
+            settings.transparent_ui,
+            settings.unlock_campaigns
         ),
     );
 
@@ -534,6 +537,14 @@ fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>,
         std::env::set_var("S4_SKIP_TRAILERS", settings.skip_intro_trailers.to_string());
         std::env::set_var("S4_TRANSPARENT_SHADOWS", settings.transparent_shadows.to_string());
         std::env::set_var("S4_TRANSPARENT_UI", settings.transparent_ui.to_string());
+        std::env::set_var("S4_UNLOCK_CAMPAIGNS", settings.unlock_campaigns.to_string());
+        let counts_csv = settings
+            .campaign_unlock_counts
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        std::env::set_var("S4_CAMPAIGN_COUNTS", counts_csv);
 
         let exe_wide = to_wide_null(exe_path.as_os_str());
         let dir_wide = to_wide_null(Path::new(&settings.directory).as_os_str());
@@ -571,6 +582,10 @@ fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>,
         let (image_base, oep) = find_remote_image_base_and_oep(child.info.hProcess)?;
         send_log(queue_sender, context, format!("[LAUNCHER] Remote S4_Main base={image_base:#010X}, OEP={oep:#010X}"));
 
+        // It would be much easier to just create the process in suspended state, load the DLL, and hook everything inside DllMain,
+        // unfortunately this may potentially deadlock (https://learn.microsoft.com/en-us/windows/win32/Dlls/dynamic-link-library-best-practices)
+        // so instead of that, make the DllMain do absolutely nothing, wait for windows to initialize everything and
+        // release the lock, then plant an oep trap and call a specially exported function named init_mod from our dll.
         trap_at_oep_and_restore(child.info.hProcess, child.info.hThread, oep, ||
         {
             send_log(queue_sender, context, "[LAUNCHER] Target reached OEP; OS loader initialized and OEP restored");
@@ -595,9 +610,9 @@ fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>,
             let remote_dll_base = run_remote_thread(child.info.hProcess, load_lib_w, remote_buf.ptr, "LoadLibraryW")?;
             if remote_dll_base == 0
             {
-                return Err("LoadLibraryW returned 0 (s4_mod.dll or a dependent runtime DLL could not be loaded)".to_string());
+                return Err("LoadLibraryW returned 0 (GoldVeinMod.dll or a dependent runtime DLL could not be loaded)".to_string());
             }
-            send_log(queue_sender, context, format!("[LAUNCHER] s4_mod.dll loaded at {remote_dll_base:#010X}"));
+            send_log(queue_sender, context, format!("[LAUNCHER] GoldVeinMod.dll loaded at {remote_dll_base:#010X}"));
 
             let remote_init_mod = remote_dll_base as usize + init_mod_rva as usize;
             let init_ok = run_remote_thread(child.info.hProcess, remote_init_mod, std::ptr::null_mut(), "init_mod")?;
@@ -641,6 +656,7 @@ fn launch_game(launcher_settings: LauncherSettings, queue_sender: Sender<Launche
 enum Tab
 {
     Patches,
+    Campaigns,
     Console
 }
 
@@ -650,11 +666,18 @@ enum WindowMode
     Auto
 }
 
+const CAMPAIGN_COUNT: usize = 15;
+const CAMPAIGN_MAX_MISSIONS: [u8; CAMPAIGN_COUNT] = [
+    3, 3, 3, 12,
+    5, 5, 5, 3, 3, 1,
+    4, 4, 4, 4, 12,
+];
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct LauncherSettings
 {
+    resolution_index: usize,
     resolution_width: u32,
     resolution_height: u32,
     dx11_presenter: bool,
@@ -663,6 +686,8 @@ struct LauncherSettings
     skip_intro_trailers: bool,
     transparent_shadows: bool,
     transparent_ui: bool,
+    unlock_campaigns: bool,
+    campaign_unlock_counts: [u8; CAMPAIGN_COUNT],
     directory: String
 }
 
@@ -672,6 +697,7 @@ impl Default for LauncherSettings
     {
         Self
         {
+            resolution_index: 1,
             resolution_width: 1920,
             resolution_height: 1080,
             dx11_presenter: true,
@@ -680,6 +706,8 @@ impl Default for LauncherSettings
             skip_intro_trailers: true,
             transparent_shadows: true,
             transparent_ui: true,
+            unlock_campaigns: true,
+            campaign_unlock_counts: CAMPAIGN_MAX_MISSIONS,
             directory: String::new()
         }
     }
@@ -689,7 +717,6 @@ struct LauncherGui
 {
     game_running: bool,
     tab: Tab,
-    resolution_index: usize,
     window_mode: WindowMode,
     launcher_settings: LauncherSettings,
     patch_filter: String,
@@ -725,7 +752,6 @@ impl LauncherGui
         Self {
             game_running: false,
             tab: Tab::Patches,
-            resolution_index: 1,
             window_mode: WindowMode::Auto,
             launcher_settings,
             patch_filter: String::new(),
@@ -754,6 +780,7 @@ impl LauncherGui
                 ui.horizontal(|ui|
                 {
                     ui.selectable_value(&mut self.tab, Tab::Patches, "Patches");
+                    ui.selectable_value(&mut self.tab, Tab::Campaigns, "Campaigns");
                     ui.selectable_value(&mut self.tab, Tab::Console, "Console");
                 });
             });
@@ -772,6 +799,7 @@ impl LauncherGui
             match self.tab
             {
                 Tab::Patches => { self.draw_patches_tab(ui); }
+                Tab::Campaigns => { self.draw_campaigns_tab(ui); }
                 Tab::Console => { self.draw_console_tab(ui); }
             }
         });
@@ -797,7 +825,7 @@ impl LauncherGui
                 );
                 if ui.add_enabled(!self.game_running, egui::Button::new("Browse...")).clicked()
                 {
-                    if let Some(picked) = pick_game_folder()
+                    if let Some(picked) = pick_folder("Select Settlers 4 Gold folder")
                     {
                         self.launcher_settings.directory = picked;
                     }
@@ -886,29 +914,29 @@ impl LauncherGui
                     ];
 
                     egui::ComboBox::from_label("Resolution")
-                        .selected_text(resolutions[self.resolution_index].0)
+                        .selected_text(resolutions[self.launcher_settings.resolution_index].0)
                         .show_ui(ui, |ui|
                         {
                             for (i, (label, _, _)) in resolutions.iter().enumerate()
                             {
-                                ui.selectable_value(&mut self.resolution_index, i, *label);
+                                ui.selectable_value(&mut self.launcher_settings.resolution_index, i, *label);
                             }
                         });
 
-                    if self.resolution_index == resolutions.len() - 1
+                    if self.launcher_settings.resolution_index == resolutions.len() - 1
                     {
                         ui.horizontal(|ui|
                         {
                             ui.label("Custom:");
-                            ui.add(egui::DragValue::new(&mut self.launcher_settings.resolution_width).range(640..=7680).suffix(" px"));
+                            ui.add(egui::DragValue::new(&mut self.launcher_settings.resolution_width).range(800..=3840).suffix(" px"));
                             ui.label("×");
-                            ui.add(egui::DragValue::new(&mut self.launcher_settings.resolution_height).range(480..=4320).suffix(" px"));
+                            ui.add(egui::DragValue::new(&mut self.launcher_settings.resolution_height).range(600..=2160).suffix(" px"));
                         });
                     }
                     else
                     {
-                        self.launcher_settings.resolution_width = resolutions[self.resolution_index].1;
-                        self.launcher_settings.resolution_height = resolutions[self.resolution_index].2;
+                        self.launcher_settings.resolution_width = resolutions[self.launcher_settings.resolution_index].1;
+                        self.launcher_settings.resolution_height = resolutions[self.launcher_settings.resolution_index].2;
                     }
 
                     ui.add_space(6.0);
@@ -935,15 +963,6 @@ impl LauncherGui
 
                 egui::ScrollArea::vertical().id_salt("Right").auto_shrink([false, false]).show(ui, |ui|
                 {
-                    if matches("DX11 Present Wrapper")
-                    {
-                        Self::toggle_row(
-                            ui,
-                            "DX11 Present Wrapper",
-                            "Hooks DirectDraw and presents via D3D11",
-                            &mut self.launcher_settings.dx11_presenter,
-                        );
-                    }
                     if matches("In Game Resolution")
                     {
                         Self::toggle_row(
@@ -989,7 +1008,99 @@ impl LauncherGui
                             &mut self.launcher_settings.transparent_ui
                         );
                     }
+                    if matches("Unlock Campaign Missions")
+                    {
+                        Self::toggle_row(
+                            ui,
+                            "Unlock Campaign Missions",
+                            "Overrides unlocked mission counts (configure in Campaigns tab)",
+                            &mut self.launcher_settings.unlock_campaigns
+                        );
+                    }
                 });
+            });
+        });
+    }
+
+    fn draw_campaigns_tab(&mut self, ui: &mut egui::Ui)
+    {
+        ui.horizontal(|ui|
+        {
+            ui.checkbox(&mut self.launcher_settings.unlock_campaigns, "Enable campaign unlock override");
+            if ui.button("Unlock All").clicked()
+            {
+                self.launcher_settings.unlock_campaigns = true;
+                self.launcher_settings.campaign_unlock_counts = CAMPAIGN_MAX_MISSIONS;
+            }
+            if ui.button("Mission 1 Only").clicked()
+            {
+                for (i, slot) in self.launcher_settings.campaign_unlock_counts.iter_mut().enumerate()
+                {
+                    *slot = if i + 1 == 10 { 0 } else { 1 };
+                }
+            }
+        });
+        ui.label(egui::RichText::new("Mission wins still save normally to Config\\MiscData2.cfg.").small().weak());
+        ui.add_space(6.0);
+
+        let groups: [(&str, &[(usize, &str)]); 3] = [
+            ("Base Game", &[(0, "Roman"), (1, "Viking"), (2, "Maya"), (3, "Dark Tribe")]),
+            (
+                "Mission CD: The New World",
+                &[
+                    (4, "Roman"),
+                    (5, "Viking"),
+                    (6, "Maya"),
+                    (7, "Settlement"),
+                    (8, "Conflict"),
+                    (9, "Bonus Mission"),
+                ],
+            ),
+            (
+                "Add-On: The Trojans",
+                &[(10, "Roman"), (11, "Viking"), (12, "Maya"), (13, "Settle"), (14, "Trojans")],
+            ),
+        ];
+
+        egui::ScrollArea::vertical().id_salt("Campaigns").auto_shrink([false, false]).show(ui, |ui|
+        {
+            ui.add_enabled_ui(self.launcher_settings.unlock_campaigns, |ui|
+            {
+                for (group_title, items) in groups
+                {
+                    ui.group(|ui|
+                    {
+                        ui.strong(group_title);
+                        ui.add_space(4.0);
+                        egui::Grid::new(group_title).num_columns(2).spacing([16.0, 6.0]).show(ui, |ui|
+                        {
+                            for &(idx, name) in items
+                            {
+                                let max_val = CAMPAIGN_MAX_MISSIONS[idx];
+                                ui.label(name);
+                                if idx == 9
+                                {
+                                    let mut unlocked = self.launcher_settings.campaign_unlock_counts[idx] != 0;
+                                    if ui.checkbox(&mut unlocked, "Unlocked").changed()
+                                    {
+                                        self.launcher_settings.campaign_unlock_counts[idx] = u8::from(unlocked);
+                                    }
+                                }
+                                else
+                                {
+                                    let val = &mut self.launcher_settings.campaign_unlock_counts[idx];
+                                    *val = (*val).clamp(1, max_val);
+                                    ui.add(
+                                        egui::Slider::new(val, 1..=max_val)
+                                            .suffix(format!(" / {max_val}")),
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
             });
         });
     }
@@ -1059,7 +1170,7 @@ impl LauncherGui
 
 impl eframe::App for LauncherGui
 {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame)
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame)
     {
         let mut exited_code = None;
         if let Some(receiver) = &self.log_receiver
@@ -1093,9 +1204,25 @@ impl eframe::App for LauncherGui
 
 fn main()
 {
+    std::panic::set_hook(Box::new(|info|
+    {
+        unsafe
+        {
+            let message = match info.payload_as_str()
+            {
+                Some(payload) => { payload }
+                None => { "Failed to even retrieve the error message? Something is really fucked up :(" }
+            };
+
+            let caption = "Error has occured in the launcher";
+            let message_wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+            let caption_wide: Vec<u16> = caption.encode_utf16().chain(std::iter::once(0)).collect();
+            MessageBoxW(None, PCWSTR(message_wide.as_ptr()), PCWSTR(caption_wide.as_ptr()), MB_OK | MB_ICONERROR);
+        }
+    }));
+
     let mut native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_resizable(false)
             .with_inner_size([700.0, 500.0])
             .with_min_inner_size([700.0, 500.0]),
         centered: true,
@@ -1103,9 +1230,9 @@ fn main()
     };
     native_options.glow_options.vsync = false;
 
-    let _ = eframe::run_native(
+    eframe::run_native(
         "Settlers IV Gold Launcher",
         native_options,
         Box::new(|cc| Ok(Box::new(LauncherGui::new(cc)))),
-    );
+    ).unwrap();
 }

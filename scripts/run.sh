@@ -12,12 +12,4 @@ if [ "$BINARY_NAME" = "compile_shaders.exe" ]; then
     exit $?
 fi
 
-TARGET_DIR="../.."
-
-echo "Copying $BINARY_NAME and s4_mod.dll up 3 directories..."
-cp "$BINARY_PATH" "$TARGET_DIR/"
-cp "$DLL_PATH" "$TARGET_DIR/"
-
-echo "Executing from destination..."
-cd "$TARGET_DIR"
-wine "./$BINARY_NAME"
+wine "./$BINARY_PATH"

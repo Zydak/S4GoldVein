@@ -89,7 +89,7 @@ pub fn install_in_game_hd(launcher_settings: &LauncherSettings) -> Result<(), Bo
     write_text_section(main_base + S4_MAIN_MODE_3_HEIGHT_TABLE_ENTRY, &height_bytes, Some(&[0x00, 0x04, 0x00, 0x00]))?;
 
     // Force in-game rendering to always use mode 3 (while keeping the main menu in mode 1 = 800x600).
-    // Replaces `mov ecx, dword_7B8D88` at 0x004EC2BE with `mov ecx, 3; nop` and changes the default ScreenMode push to 3.
+    // Replaces mov ecx, dword_7B8D88 at 0x004EC2BE with mov ecx, 3; nop and changes the default ScreenMode push to 3.
     write_text_section(main_base + S4_MAIN_DEFAULT_SCREEN_MODE_PUSH_IMMEDIATE, &[0x03], Some(&[0x01]))?;
     write_text_section(
         main_base + S4_MAIN_INIT_RENDER_ENV_SCREEN_MODE_LOAD,

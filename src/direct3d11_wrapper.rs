@@ -443,7 +443,7 @@ unsafe extern "system" fn subclassed_window_procedure(window_handle: HWND, messa
         }
         WM_KEYDOWN =>
         {
-            if wparam.0 == VIRTUAL_KEY_F11
+            if wparam.0 == VIRTUAL_KEY_F11 && lparam.0 & 0x40000000 == 0
             {
                 let next_mode = match get_active_display_mode()
                 {
