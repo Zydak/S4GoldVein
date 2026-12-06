@@ -43,7 +43,7 @@ Same for linux, just run it through wine and it should work fine.
 Tested on windows 10 and linux (wine 10.0 and 11.23 on both arch and debian), PC and laptop. Everything worked fine, if you have any issues please make an issue.
 
 > [!NOTE]
-> If you're running this on a tiling manager like dwm or i3 then it's recommended to launch in `Borderless` mode in the launcher and let the tiling manager shrink it or just play in fullscreen. Wine just doesn't get along tiling managers. In case you still have some issues even on Borderless then enable virtual environment in wine. If you're running on normal desktop environment like windows, kde or gnome then `Auto` is recommended.
+> If you're running this on a tiling manager like dwm or i3 then it's recommended to launch in `Borderless` mode in the launcher and let the tiling manager shrink it or just play in fullscreen. Wine just doesn't get along with tiling managers. In case you still have some issues even on Borderless then enable virtual environment in wine. If you're running on normal desktop environment like windows, kde or gnome then `Auto` is recommended.
 
 ## Building
 
