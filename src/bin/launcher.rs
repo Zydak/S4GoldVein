@@ -480,9 +480,10 @@ fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>,
         queue_sender,
         context,
         format!(
-            "[LAUNCHER] Settings: res={}x{}, dx11={}, in_game_hd={}, center_zoom={}, skip_trailers={}, shadows={}, ui={}, unlock_campaigns={}",
+            "[LAUNCHER] Settings: res={}x{}, window_mode={}, dx11={}, in_game_hd={}, center_zoom={}, skip_trailers={}, shadows={}, ui={}, unlock_campaigns={}",
             settings.resolution_width,
             settings.resolution_height,
+            settings.window_mode.as_env_str(),
             settings.dx11_presenter,
             settings.in_game_resolution,
             settings.center_zoom,
@@ -532,6 +533,7 @@ fn run_launch(settings: &LauncherSettings, queue_sender: &Sender<LauncherEvent>,
 
         std::env::set_var("S4_RES_W", settings.resolution_width.to_string());
         std::env::set_var("S4_RES_H", settings.resolution_height.to_string());
+        std::env::set_var("S4_WINDOW_MODE", settings.window_mode.as_env_str());
         std::env::set_var("S4_DX11_PRESENTER", settings.dx11_presenter.to_string());
         std::env::set_var("S4_IN_GAME_RESOLUTION", settings.in_game_resolution.to_string());
         std::env::set_var("S4_CENTER_ZOOM", settings.center_zoom.to_string());
@@ -661,10 +663,26 @@ enum Tab
     Console
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 enum WindowMode
 {
-    Auto
+    #[default]
+    Auto,
+    Windowed,
+    Borderless,
+}
+
+impl WindowMode
+{
+    fn as_env_str(self) -> &'static str
+    {
+        match self
+        {
+            WindowMode::Auto => "auto",
+            WindowMode::Windowed => "windowed",
+            WindowMode::Borderless => "borderless",
+        }
+    }
 }
 
 const CAMPAIGN_COUNT: usize = 15;
@@ -681,6 +699,7 @@ struct LauncherSettings
     resolution_index: usize,
     resolution_width: u32,
     resolution_height: u32,
+    window_mode: WindowMode,
     dx11_presenter: bool,
     in_game_resolution: bool,
     center_zoom: bool,
@@ -701,6 +720,7 @@ impl Default for LauncherSettings
             resolution_index: 1,
             resolution_width: 1920,
             resolution_height: 1080,
+            window_mode: WindowMode::Auto,
             dx11_presenter: true,
             in_game_resolution: true,
             center_zoom: true,
@@ -720,7 +740,6 @@ struct LauncherGui
 {
     game_running: bool,
     tab: Tab,
-    window_mode: WindowMode,
     launcher_settings: LauncherSettings,
     patch_filter: String,
     logs: VecDeque<String>,
@@ -764,7 +783,6 @@ impl LauncherGui
         Self {
             game_running: false,
             tab: Tab::Patches,
-            window_mode: WindowMode::Auto,
             launcher_settings,
             patch_filter: String::new(),
             logs: VecDeque::from([String::from("Console Started")]),
@@ -964,9 +982,12 @@ impl LauncherGui
                     ui.label("Window Mode");
                     ui.horizontal(|ui|
                     {
-                        ui.radio_value(&mut self.window_mode, WindowMode::Auto, "Auto");
-                        ui.label("Change window mode in game with F11");
+                        ui.radio_value(&mut self.launcher_settings.window_mode, WindowMode::Borderless, "Borderless");
+                        ui.radio_value(&mut self.launcher_settings.window_mode, WindowMode::Windowed, "Windowed");
+                        ui.radio_value(&mut self.launcher_settings.window_mode, WindowMode::Auto, "Auto");
                     });
+                    ui.label(egui::RichText::new("In Auto mode, toggle Windowed / Borderless in-game with F11 or Alt+Enter.").weak());
+                    ui.label(egui::RichText::new("If you're running a tiling manager like i3 or dwm, please launch in Borderless mode.").weak());
                 });
             });
 

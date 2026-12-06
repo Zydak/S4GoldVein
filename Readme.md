@@ -21,9 +21,15 @@ Launcher for <b>The Settlers 4 Gold</b> edition from GOG. It fixes compatibility
 - Game speed up to 10x
 
 ### Keybinds
-- `F11` - Cycle the window mode
+- `F11` - Cycle the window mode in `Auto`
 -  `-` - Decrease the game speed
 -  `+` - increase the game speed
+
+## Requirements
+
+- On *Windows* only VC_redist is needed, both x64 and x86, you should have these already.
+
+- On *Linux* only wine is needed, VC_redist should be also installed on there by default.
 
 ## Installation
 
@@ -32,11 +38,20 @@ Launcher for <b>The Settlers 4 Gold</b> edition from GOG. It fixes compatibility
 
 Download the archive from Releases, unzip it, and just run it. It doesn't require any dependencies and it can be executed from anywhere on the system, just make sure you don't place it in read only folder because it has to create it's config file.
 
-Same for linux, just run it through wine and it should work fine. Tested on wine 10.0.
+Same for linux, just run it through wine and it should work fine.
+
+Tested on windows 10 PC and laptop, wine 10.0 and 11.23 on both arch and debian. Everything worked fine, if you have any issues please make an issue.
+
+> [!NOTE]
+> If you're running this on a tiling manager like dwm or i3 then it's recommended to launch in `Borderless` mode in the launcher and let the tiling manager shrink it or just play in fullscreen. Wine just doesn't get along tiling managers. In case you still have some issues even on Borderless then enable virtual environment in wine. If you're running on normal desktop environment like windows, kde or gnome then `Auto` is recommended.
 
 ## Building
 
 - [Install Rust on your PC](https://rust-lang.org/tools/install/).
+
+- Run `rustup target add i686-pc-windows-gnu`
+
+- if you're on linux you'll also need mingw installed to cross compile this.
 
 - then run `cargo build --lib --release && cargo build --bin GoldVeinLauncher --release --features="serde, serde_json, eframe"`
 
