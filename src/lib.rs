@@ -324,6 +324,15 @@ fn get_launcher_settings() -> Result<LauncherSettings, Box<dyn std::error::Error
     {
         settings.resolution_height = height.parse()?;
     }
+    if let Ok(window_mode) = std::env::var("S4_WINDOW_MODE")
+    {
+        settings.window_mode = match window_mode.trim().to_ascii_lowercase().as_str()
+        {
+            "windowed" => WindowMode::Windowed,
+            "borderless" => WindowMode::Borderless,
+            _ => WindowMode::Auto,
+        };
+    }
     if let Ok(dx11) = std::env::var("S4_DX11_PRESENTER")
     {
         settings.dx11_presenter = dx11.parse()?;

@@ -333,11 +333,22 @@ pub const CAMPAIGN_MAX_MISSIONS: [u8; CAMPAIGN_COUNT] = [
     4, 4, 4, 4, 12,
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(usize)]
+pub enum WindowMode
+{
+    #[default]
+    Auto = 0,
+    Windowed = 1,
+    Borderless = 2,
+}
+
 #[derive(Default, Debug)]
 pub struct LauncherSettings
 {
     pub resolution_width: u32,
     pub resolution_height: u32,
+    pub window_mode: WindowMode,
     pub dx11_presenter: bool,
     pub in_game_resolution: bool,
     pub center_zoom: bool,
@@ -464,6 +475,7 @@ pub const S4_MAIN_WINDOW_HANDLE: usize = 0x00A326AC - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_IMPORT_SCREEN_TO_CLIENT_POINTER: usize = 0x005C1890 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_IMPORT_GET_WINDOW_RECT_POINTER: usize = 0x005C18A0 - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_IMPORT_CLIENT_TO_SCREEN_POINTER: usize = 0x005C18A4 - S4_MAIN_ADDRESS_IDA;
+pub const S4_MAIN_IMPORT_CREATE_WINDOW_EX_A_POINTER: usize = 0x005C18AC - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_STARTUP_INTRO_TRAILERS_GATE_JUMP: usize = 0x004EB2CE - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_ZOOM_COORDINATES_INSTRUCTION: usize = 0x004CA92C - S4_MAIN_ADDRESS_IDA;
 pub const S4_MAIN_DEFAULT_SCREEN_MODE_PUSH_IMMEDIATE: usize = 0x004E74F1 - S4_MAIN_ADDRESS_IDA;
