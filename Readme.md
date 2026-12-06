@@ -36,7 +36,7 @@ Launcher for **The Settlers 4 Gold** edition from GOG. It fixes compatibility is
 > [!IMPORTANT]
 > This mod works by injecting a DLL with patches and function hooks into the game and modifying it's code. This technique is often used by malware which makes some anti viruses mark executables which do that on the spot. If you have any trouble with launching this, please add the launcher to the AV exceptions first (or build from source, if the file originates from your pc AVs often don't give a shit).
 
-Download the archive from Releases, unzip it, and just run it. It doesn't require any dependencies and it can be executed from anywhere on the system, just make sure you don't place it in read only folder because it has to create it's config file.
+Download the [archive](https://github.com/Zydak/S4GoldVein/releases/download/v0.1/S4GoldVein.zip) from [Releases](https://github.com/Zydak/S4GoldVein/releases), unzip it, and run `GoldVeinLauncher.exe`. It can be executed from anywhere on the system, just make sure you don't place it in read only folder.
 
 Same for linux, just run it through wine and it should work fine.
 
