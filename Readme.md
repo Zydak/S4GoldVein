@@ -1,5 +1,5 @@
 # S4 Gold Vein
-Launcher for <b>The Settlers 4 Gold</b> edition from GOG. It fixes compatibility issues with windows and linux (wine) and also enables higher resolution in game. It also has some quality of life features, full list below. 
+Launcher for **The Settlers 4 Gold** edition from GOG. It fixes compatibility issues with windows and linux (wine) and also enables higher resolutions in game. It also has some quality of life features, full list below. 
 
 > [!IMPORTANT]
 > It does not support the history edition from ubisoft connect. It also requires the original game files, this does <b>NOT</b> distribute the game.
@@ -21,15 +21,15 @@ Launcher for <b>The Settlers 4 Gold</b> edition from GOG. It fixes compatibility
 - Game speed up to 10x
 
 ### Keybinds
-- `F11` - Cycle the window mode in `Auto`
+- `F11` - Cycle the window mode in `Auto` display mode
 -  `-` - Decrease the game speed
 -  `+` - increase the game speed
 
 ## Requirements
 
-- On *Windows* only VC_redist is needed, both x64 and x86, you should have these already.
+- On **Windows** only `VC_redist` is needed, both x64 and x86, you should have these already.
 
-- On *Linux* only wine is needed, VC_redist should be also installed on there by default.
+- On **Linux** only wine is needed, `VC_redist` should be also installed on there by default.
 
 ## Installation
 
@@ -40,7 +40,7 @@ Download the archive from Releases, unzip it, and just run it. It doesn't requir
 
 Same for linux, just run it through wine and it should work fine.
 
-Tested on windows 10 PC and laptop, wine 10.0 and 11.23 on both arch and debian. Everything worked fine, if you have any issues please make an issue.
+Tested on windows 10 and linux (wine 10.0 and 11.23 on both arch and debian), PC and laptop. Everything worked fine, if you have any issues please make an issue.
 
 > [!NOTE]
 > If you're running this on a tiling manager like dwm or i3 then it's recommended to launch in `Borderless` mode in the launcher and let the tiling manager shrink it or just play in fullscreen. Wine just doesn't get along tiling managers. In case you still have some issues even on Borderless then enable virtual environment in wine. If you're running on normal desktop environment like windows, kde or gnome then `Auto` is recommended.
@@ -59,7 +59,4 @@ Tested on windows 10 PC and laptop, wine 10.0 and 11.23 on both arch and debian.
 
 ## Errors
 
-If the game fails to launch or you get any issues at all please make let me know. You can either make an issue right here on github or contact me on telegram (@breslau10) or discord (zydak2137).
-
-## Contributing
-If you want to contribute just send me a message, I'm open for any help for as long as I'm working on this project.
+If the game fails to launch or you get any issues at all please make let me know. Just make an issue on github and I'll try to fix the issue.
