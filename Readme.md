@@ -2,7 +2,7 @@
 Launcher for **The Settlers 4 Gold** edition from GOG. It fixes compatibility issues with windows and linux (wine) and also enables higher resolutions in game. It also has some quality of life features, full list below. 
 
 > [!IMPORTANT]
-> It does not support the history edition from ubisoft connect. It also requires the original game files, this does <b>NOT</b> distribute the game.
+> It does not support the history edition from ubisoft connect. The only supported version is the Gold GOG edition v2.50.1516 build 10141202. This mod also requires the original game files, this does **NOT** distribute the game.
 
 ![launcher](images/Launcher.png)
 ![in game HD](images/InGameHD.png)
@@ -59,4 +59,4 @@ Tested on windows 10 and linux (wine 10.0 and 11.23 on both arch and debian), PC
 
 ## Errors
 
-If the game fails to launch or you get any issues at all please make let me know. Just make an issue on github and I'll try to fix the issue.
+If the game fails to launch or you get any problems at all please make let me know. Just make an issue on github and I'll try to fix the problem.
