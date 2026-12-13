@@ -1,11 +1,5 @@
-use std::
-{
-    ffi::c_void,
-    fs,
-    process::ExitCode,
-};
-use windows::
-{
+use std::{ffi::c_void, fs, process::ExitCode};
+use windows::{
     Win32::Graphics::Direct3D::ID3DBlob,
     core::{HRESULT, PCSTR, s},
 };
@@ -15,8 +9,7 @@ const VERTEX_OUTPUT_PATH: &str = "shaders/vertex_shader.cso";
 const PIXEL_OUTPUT_PATH: &str = "shaders/pixel_shader.cso";
 
 #[link(name = "d3dcompiler_47")]
-unsafe extern "system"
-{
+unsafe extern "system" {
     fn D3DCompile(
         src_data: *const c_void,
         src_data_size: usize,
@@ -33,13 +26,16 @@ unsafe extern "system"
 }
 
 // Compiles a single HLSL entry point into raw Direct3D bytecode so s4_mod does not need d3dcompiler_47 at runtime.
-fn compile_shader_to_file(source: &[u8], entry_point: PCSTR, target_profile: PCSTR, output_path: &str) -> bool
-{
+fn compile_shader_to_file(
+    source: &[u8],
+    entry_point: PCSTR,
+    target_profile: PCSTR,
+    output_path: &str,
+) -> bool {
     let mut code_blob: Option<ID3DBlob> = None;
     let mut error_blob: Option<ID3DBlob> = None;
 
-    let compile_result = unsafe
-    {
+    let compile_result = unsafe {
         D3DCompile(
             source.as_ptr().cast(),
             source.len(),
@@ -55,30 +51,37 @@ fn compile_shader_to_file(source: &[u8], entry_point: PCSTR, target_profile: PCS
         )
     };
 
-    if compile_result.is_err()
-    {
-        if let Some(blob) = error_blob
-        {
-            let error_bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
-            eprintln!("Shader compilation failed ({}): {}", compile_result, String::from_utf8_lossy(error_bytes));
-        }
-        else
-        {
+    if compile_result.is_err() {
+        if let Some(blob) = error_blob {
+            let error_bytes = unsafe {
+                std::slice::from_raw_parts(
+                    blob.GetBufferPointer().cast::<u8>(),
+                    blob.GetBufferSize(),
+                )
+            };
+            eprintln!(
+                "Shader compilation failed ({}): {}",
+                compile_result,
+                String::from_utf8_lossy(error_bytes)
+            );
+        } else {
             eprintln!("Shader compilation failed: {}", compile_result);
         }
         return false;
     }
 
-    let Some(blob) = code_blob
-    else
-    {
-        eprintln!("Shader compilation succeeded without producing a bytecode blob for {}", output_path);
+    let Some(blob) = code_blob else {
+        eprintln!(
+            "Shader compilation succeeded without producing a bytecode blob for {}",
+            output_path
+        );
         return false;
     };
 
-    let compiled_bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
-    if let Err(error) = fs::write(output_path, compiled_bytes)
-    {
+    let compiled_bytes = unsafe {
+        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+    };
+    if let Err(error) = fs::write(output_path, compiled_bytes) {
         eprintln!("Failed to write {}: {}", output_path, error);
         return false;
     }
@@ -87,19 +90,25 @@ fn compile_shader_to_file(source: &[u8], entry_point: PCSTR, target_profile: PCS
     return true;
 }
 
-fn main() -> ExitCode
-{
-    let Ok(source_bytes) = fs::read(SHADER_SOURCE_PATH)
-    else
-    {
+fn main() -> ExitCode {
+    let Ok(source_bytes) = fs::read(SHADER_SOURCE_PATH) else {
         eprintln!("Failed to read {}", SHADER_SOURCE_PATH);
         return ExitCode::FAILURE;
     };
 
-    let vertex_ok = compile_shader_to_file(&source_bytes, s!("vertex_main"), s!("vs_4_0"), VERTEX_OUTPUT_PATH);
-    let pixel_ok = compile_shader_to_file(&source_bytes, s!("pixel_main"), s!("ps_4_0"), PIXEL_OUTPUT_PATH);
-    if !vertex_ok || !pixel_ok
-    {
+    let vertex_ok = compile_shader_to_file(
+        &source_bytes,
+        s!("vertex_main"),
+        s!("vs_4_0"),
+        VERTEX_OUTPUT_PATH,
+    );
+    let pixel_ok = compile_shader_to_file(
+        &source_bytes,
+        s!("pixel_main"),
+        s!("ps_4_0"),
+        PIXEL_OUTPUT_PATH,
+    );
+    if !vertex_ok || !pixel_ok {
         return ExitCode::FAILURE;
     }
 

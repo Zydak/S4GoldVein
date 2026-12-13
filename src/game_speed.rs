@@ -18,15 +18,12 @@ const GAME_SPEED_MAX: u32 = 10;
 static GAME_STATE_HANDLE_EVENT_HOOK: AtomicPtr<HookPoint> = AtomicPtr::new(null_mut());
 
 #[link(name = "winmm")]
-unsafe extern "system"
-{
+unsafe extern "system" {
     fn timeBeginPeriod(uPeriod: u32) -> u32;
 }
 
-fn describe_speed(speed: u32) -> (&'static str, u32)
-{
-    match speed
-    {
+fn describe_speed(speed: u32) -> (&'static str, u32) {
+    match speed {
         1 => ("1.0x", 71),
         2 => ("1.5x", 47),
         3 => ("2.0x", 35),
@@ -41,17 +38,14 @@ fn describe_speed(speed: u32) -> (&'static str, u32)
     }
 }
 
-fn step_speed(current: u32, delta: i32) -> Option<u32>
-{
+fn step_speed(current: u32, delta: i32) -> Option<u32> {
     let clamped = current.clamp(GAME_SPEED_MIN, GAME_SPEED_MAX) as i32;
     let next = (clamped + delta).clamp(GAME_SPEED_MIN as i32, GAME_SPEED_MAX as i32) as u32;
     if next != current { Some(next) } else { None }
 }
 
-fn is_multiplayer_game(main_base: usize) -> bool
-{
-    unsafe
-    {
+fn is_multiplayer_game(main_base: usize) -> bool {
+    unsafe {
         let settings_ptr = *((main_base + S4_MAIN_GAME_SETTINGS_POINTER) as *const usize);
         settings_ptr != 0 && *((settings_ptr + 0x290) as *const u32) == GAME_TYPE_MULTIPLAYER
     }
@@ -61,8 +55,7 @@ unsafe extern "cdecl" fn hook_game_state_handle_event(
     registers: *mut Registers,
     original: usize,
     main_base: usize,
-) -> usize
-{
+) -> usize {
     type HandleEventFn = unsafe extern "thiscall" fn(usize, usize) -> u8;
     let original_fn: HandleEventFn = unsafe { std::mem::transmute(original) };
 
@@ -70,8 +63,7 @@ unsafe extern "cdecl" fn hook_game_state_handle_event(
     let this_ptr = regs.ecx as usize;
     let event_ptr = unsafe { regs.get_arg(1) } as usize;
 
-    if event_ptr != 0 && this_ptr != 0
-    {
+    if event_ptr != 0 && this_ptr != 0 {
         let event_type = unsafe { *((event_ptr + 4) as *const u32) };
         let vkey = unsafe { *((event_ptr + 8) as *const u32) };
         let modifiers = unsafe { *((event_ptr + 12) as *const u32) };
@@ -81,16 +73,16 @@ unsafe extern "cdecl" fn hook_game_state_handle_event(
             && (vkey == VK_OEM_PLUS || vkey == VK_OEM_MINUS)
         {
             let hotkeys_blocked = unsafe { *((this_ptr + 0xD8) as *const u8) } != 0;
-            if !hotkeys_blocked && !is_multiplayer_game(main_base)
-            {
+            if !hotkeys_blocked && !is_multiplayer_game(main_base) {
                 let speed_ptr = (main_base + S4_MAIN_GAME_SPEED) as *mut u32;
                 let current = unsafe { *speed_ptr };
                 let delta = if vkey == VK_OEM_PLUS { 1 } else { -1 };
-                if let Some(next) = step_speed(current, delta)
-                {
+                if let Some(next) = step_speed(current, delta) {
                     unsafe { *speed_ptr = next };
                     let (label, tick_ms) = describe_speed(next);
-                    println!("[SPEED] Game speed changed: {label} (g_S4_GameSpeed={next}, {tick_ms} ms/tick)");
+                    println!(
+                        "[SPEED] Game speed changed: {label} (g_S4_GameSpeed={next}, {tick_ms} ms/tick)"
+                    );
                 }
                 return 1;
             }
@@ -101,15 +93,11 @@ unsafe extern "cdecl" fn hook_game_state_handle_event(
 }
 
 // Hooks CStateGame::HandleEvent to expose +/- speed hotkeys and sets 1ms timer resolution so 2x+ ticks stay smooth.
-pub fn install_game_speed() -> Result<(), Box<dyn std::error::Error>>
-{
+pub fn install_game_speed() -> Result<(), Box<dyn std::error::Error>> {
     let timer_res = unsafe { timeBeginPeriod(1) };
-    if timer_res == 0
-    {
+    if timer_res == 0 {
         println!("[SPEED] Enabled 1ms multimedia timer precision (timeBeginPeriod(1))");
-    }
-    else
-    {
+    } else {
         println!("[SPEED] Warning: timeBeginPeriod(1) returned {timer_res}");
     }
 
@@ -117,9 +105,9 @@ pub fn install_game_speed() -> Result<(), Box<dyn std::error::Error>>
     let target = main_base + S4_MAIN_GAME_STATE_HANDLE_EVENT_FUNCTION;
 
     let expected_prologue: [u8; 6] = [0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68];
-    let actual_prologue = unsafe { std::slice::from_raw_parts(target as *const u8, expected_prologue.len()) };
-    if actual_prologue != expected_prologue
-    {
+    let actual_prologue =
+        unsafe { std::slice::from_raw_parts(target as *const u8, expected_prologue.len()) };
+    if actual_prologue != expected_prologue {
         return Err(format!(
             "S4_GameStateHandleEvent prologue mismatch at {target:#X}: expected {expected_prologue:?}, got {actual_prologue:?}"
         )
@@ -127,5 +115,11 @@ pub fn install_game_speed() -> Result<(), Box<dyn std::error::Error>>
     }
 
     println!("[SPEED] Hooking S4_GameStateHandleEvent at {target:#X} (+ / - hotkeys)");
-    install_return_hook_with_stack_cleanup(target, 4, hook_game_state_handle_event, main_base, &GAME_STATE_HANDLE_EVENT_HOOK)
+    install_return_hook_with_stack_cleanup(
+        target,
+        4,
+        hook_game_state_handle_event,
+        main_base,
+        &GAME_STATE_HANDLE_EVENT_HOOK,
+    )
 }

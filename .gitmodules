@@ -1,0 +1,3 @@
+[submodule "BinaryUtilities"]
+	path = BinaryUtilities
+	url = https://github.com/Zydak/BinaryUtilities.git
