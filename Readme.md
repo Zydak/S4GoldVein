@@ -29,7 +29,7 @@ Launcher for **The Settlers 4 Gold** edition from GOG. It fixes compatibility is
 
 - On **Windows** only `VC_redist` is needed, both x64 and x86, you should have these already.
 
-- On **Linux** only wine is needed, `VC_redist` should be also installed on there by default.
+- On **Linux** only wine is needed, `VC_redist` should be installed on there by default.
 
 ## Installation
 
@@ -59,4 +59,4 @@ Tested on windows 10 and linux (wine 10.0 and 11.23 on both arch and debian), PC
 
 ## Errors
 
-If the game fails to launch or you get any problems at all please make let me know. Just make an issue on github and I'll try to fix the problem.
+If the game fails to launch or you get any problems at all please let me know. Just make an issue on github and I'll try to fix the problem.
